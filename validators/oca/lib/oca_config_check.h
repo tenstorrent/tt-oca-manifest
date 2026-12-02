@@ -333,13 +333,27 @@ extern const char OCA_BUILD_GUARD;
  * cannot share it.
  */
 extern const char *const OCA_BUILD_GUARD_REF;
+
+/**
+ * @brief The attributes that keep the guard reference through the link.
+ *
+ * Mach-O is the one format that does not need `retain`. Its link keeps a
+ * `used` symbol even when it collects unused sections, and gcc warns that
+ * `retain` is ignored there, so the reference does not ask for it.
+ */
+#ifdef __APPLE__
+#define OCA_BUILD_GUARD_REF_ATTRIBUTES __attribute__((weak, used))
+#else
+#define OCA_BUILD_GUARD_REF_ATTRIBUTES __attribute__((weak, used, retain))
+#endif
+
 /* In C++ a const variable is local to its file unless its definition says
  * extern, and g++ refuses a weak definition that does not, despite the
  * declaration above. In C, extern on a definition draws a warning. */
 #ifdef __cplusplus
-__attribute__((weak, used, retain)) extern const char *const OCA_BUILD_GUARD_REF = &OCA_BUILD_GUARD;
+OCA_BUILD_GUARD_REF_ATTRIBUTES extern const char *const OCA_BUILD_GUARD_REF = &OCA_BUILD_GUARD;
 #else
-__attribute__((weak, used, retain)) const char *const OCA_BUILD_GUARD_REF = &OCA_BUILD_GUARD;
+OCA_BUILD_GUARD_REF_ATTRIBUTES const char *const OCA_BUILD_GUARD_REF = &OCA_BUILD_GUARD;
 #endif
 #endif
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -315,6 +316,39 @@ def test_a_compiler_without_retain_compiles_without_the_guard(tmp_path):
     archive = library_archive(tmp_path / "lib", header_of(tmp_path, config_text()))
     result = link(tmp_path, [str(obj)], archive)
     assert result.returncode == 0, result.stderr
+
+
+# The flag that says whether the compiler targets Mach-O, and the attributes
+# the reference then carries.
+KEPT_BY = {"mach-o": ("-D__APPLE__", {"weak", "used"}),
+           "another-format": ("-U__APPLE__", {"weak", "used", "retain"})}
+
+
+def reference_attributes(directory, flag) -> set[str]:
+    """The attributes the guard reference carries when the compiler is run
+    with flag, read from the preprocessed header."""
+    require_tools(C_COMPILER[0])
+    header_dir = include_dir(directory / "gen", header_of(directory, config_text()))
+    source = directory / "reference.c"
+    source.write_text('#include "oca_config_check.h"\n')
+    preprocessed = subprocess.run([*C_COMPILER, "-std=c99", "-E", "-P", flag, "-I", LIB_DIR,
+                                   "-I", header_dir, str(source)],
+                                  capture_output=True, text=True, check=True).stdout
+    definition = re.search(r"__attribute__\s*\(\(([^()]*)\)\)[^;]*oca_build_guard_ref_\w+\s*=",
+                           preprocessed)
+    assert definition, preprocessed
+    return {name.strip() for name in definition.group(1).split(",")}
+
+
+@pytest.mark.parametrize("object_format", sorted(KEPT_BY))
+def test_the_reference_asks_for_retain_except_under_mach_o(tmp_path, object_format):
+    """Mach-O ignores `retain`, and gcc warns when it does, which the
+    library's -Werror turns into a failed compile. So the reference is kept by
+    `used` alone there and by `retain` everywhere else. Reading the
+    preprocessed header holds both on any host; the link tests above hold that
+    what this host's format gets is enough."""
+    flag, attributes = KEPT_BY[object_format]
+    assert reference_attributes(tmp_path, flag) == attributes
 
 
 @pytest.mark.parametrize("omitted", [True, False])
