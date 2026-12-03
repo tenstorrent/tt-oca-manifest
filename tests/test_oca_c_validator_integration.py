@@ -406,6 +406,15 @@ def test_gate_pqc_only_verifies_an_mldsa_signed_manifest(fixture):
     assert result.returncode == 0, result.stderr
 
 
+def test_gate_pqc_only_verifies_a_classically_signed_ocap_manifest():
+    """Turning the Classic variant off refuses the OCAC layout, not the classical
+    signature class: an OCA-PQC manifest signed with RSA-3072 alone verifies."""
+    cli = _gated_cli("pqc-only")
+    result = _run_cli_at(cli, ["--manifest", _pack_fixture("pqc_secure_rsa"),
+                               *_read_flags("pqc_secure_rsa")])
+    assert result.returncode == 0, result.stderr
+
+
 @pytest.mark.parametrize("fixture", ["basic", "pqc_basic"])
 def test_gate_default_build_accepts_both(fixture):
     """The default build supports every variant — both OCAC and OCAP PASS."""

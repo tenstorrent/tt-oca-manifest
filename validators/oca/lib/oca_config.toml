@@ -12,9 +12,12 @@
 # a switch, off unless your file turns it on.
 
 [variants]
-# Which manifest variants this build accepts. A variant set to false is refused
-# with OCA_FAIL_UNSUPPORTED_VARIANT instead of validated. At least one must be
-# true.
+# Which manifest variants this build accepts: OCA-Classic (magic OCAC) and
+# OCA-PQC (magic OCAP). A variant set to false is refused with
+# OCA_FAIL_UNSUPPORTED_VARIANT instead of validated. At least one must be true.
+# A variant is a manifest layout, not a signature class. An OCA-PQC manifest
+# can be signed classically, with PQC, or with both, so [signature_classic]
+# applies even when classic is false here.
 classic = true
 pqc = true
 
@@ -47,11 +50,12 @@ disabled = false
 sha2_256 = true
 
 [signature_classic]
-# Classical signature algorithms this build verifies. Any algorithm not listed
-# here as true is refused with OCA_FAIL_ALGORITHM_NOT_ENABLED. The format also
-# defines rsa_3072_pss_sha256, rsa_4096_pkcs1v15_sha512, rsa_4096_pss_sha512,
-# ecdsa_p384_sha384, ecdsa_p521_sha512, ed25519 and ed448; the library has no
-# rules for those yet, so turning one on stops the build.
+# Classical signature algorithms this build verifies, in a manifest of either
+# variant. Any algorithm not listed here as true is refused with
+# OCA_FAIL_ALGORITHM_NOT_ENABLED. The format also defines rsa_3072_pss_sha256,
+# rsa_4096_pkcs1v15_sha512, rsa_4096_pss_sha512, ecdsa_p384_sha384,
+# ecdsa_p521_sha512, ed25519 and ed448; the library has no rules for those
+# yet, so turning one on stops the build.
 rsa_3072_pkcs1v15_sha256 = true
 ecdsa_p256_sha256 = true
 

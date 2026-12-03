@@ -505,7 +505,10 @@ validators/oca classic-only` builds with PQC excluded and `pqc-only`
 with Classic excluded (`both`, the default, accepts every variant); an
 excluded variant is then reported as an unsupported-variant failure rather
 than validated. This is the only build-time variant choice — there is no
-per-variant source fork.
+per-variant source fork. A variant is a manifest layout, not a signature
+class: the `pqc-only` build still verifies an `oca-pqc` manifest signed
+classically, alone or beside ML-DSA-87. Which signature algorithms a build
+verifies is a separate choice in its build configuration.
 
 A part that does not use secure boot can build the validator with a hash and
 nothing else: `make -C validators/oca hash-only` builds

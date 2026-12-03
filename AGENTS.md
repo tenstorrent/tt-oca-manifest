@@ -307,11 +307,13 @@ A consumer that must **never** accept a variant turns the other off in `[variant
 `classic-only` builds from `test/build_configs/classic_only.toml`, `pqc-only` from
 `pqc_only.toml`, and `both` from the default, which accepts everything; each lands in its own
 build directory. An excluded variant is then reported as an unsupported-variant failure rather
-than validated. This is the only build-time variant choice — there is no per-variant source
-fork, and all three configurations must keep building. `hash-only` builds the least
-configuration, `test/build_configs/hash_only.toml`, and must keep building too. The
-integration tests run every fixture through its CLI, so a new fixture is held to what that
-build accepts and refuses without further work.
+than validated. A variant is a manifest layout, not a signature class: `pqc-only` keeps the
+`[signature_classic]` algorithms on, because an OCA-PQC manifest can be signed classically,
+with ML-DSA-87, or with both, and it verifies all three. This is the only build-time variant
+choice — there is no per-variant source fork, and all three configurations must keep building.
+`hash-only` builds the least configuration, `test/build_configs/hash_only.toml`, and must keep
+building too. The integration tests run every fixture through its CLI, so a new fixture is
+held to what that build accepts and refuses without further work.
 
 `EXTRA_CFLAGS` remains for compiler flags only. Changing it, the compiler, or the configuration
 forces a rebuild. Make decides what to recompile from timestamps, never from the last command
@@ -686,6 +688,7 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | `gen_config.py needs Python 3.11 or later` | The generator uses `tomllib`. The Makefile runs `$PYTHON` when set, else `python3`; point `CONFIG_PYTHON` at a 3.11+ interpreter |
 | `make check` cannot import the packer | The Makefile's interpreter search found a Python without the editable install. Pass `PYTHON=<path>` explicitly |
 | A new manifest field passes Python tests but the validator ignores it | The completeness gate was satisfied with an allowlist entry instead of a decoder, or the check was composed into `oca_validate()` where the staged flow skips it |
+| A `pqc-only` build verifies a classically signed manifest, or `[variants] classic = false` sits beside `[signature_classic]` algorithms that are on | Expected. `[variants]` picks manifest layouts and `[signature_classic]` picks signature algorithms, which an OCA-PQC manifest carries too. For a build that verifies PQC signatures alone, also turn off every `[signature_classic]` algorithm and both `[der]` encodings |
 | `oca-combined` treated as a third manifest variant | It is a packaging mode that places already-built bundles; only `oca-classic` and `oca-pqc` are formats |
 | Two builds of the same PQC-signed config differ | Expected. ML-DSA signing is hedged, so the PQC signature value — `signature_size_pqc` bytes from OCA-PQC offset 6495, 4627 for ML-DSA-87 — varies between builds. Compare with `oca_fixtures.manifest_reader.mask_pqc_signature` and verify the signature instead — see "Deterministic and reproducible output" |
 | A config is rejected over a signing field after setting `secure_boot: 0` or `secure_boot_classic: 0` | A signing field of a class that is off describes a signature the manifest will not carry, so the packer rejects it by name — a `0` or empty value included, since that still names the field; with secure boot off, both classes are. Remove it, or turn the class on. The two ROOT-key revocation bitmaps are not signing fields and may ride on any secure manifest |

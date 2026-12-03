@@ -221,8 +221,8 @@ out — every row from `[secure_boot]` down — is off.
 
 | Key | Default | Effect |
 |---|---|---|
-| `[variants] classic` | `true` | Accept the `OCAC` variant. |
-| `[variants] pqc` | `true` | Accept the `OCAP` variant. |
+| `[variants] classic` | `true` | Accept the `OCAC` variant, OCA-Classic. This is the manifest layout, not the classical signature class: `[signature_classic]` applies to both variants. |
+| `[variants] pqc` | `true` | Accept the `OCAP` variant, OCA-PQC, which can be signed classically, with PQC, or with both. |
 | `[limits] toc_max_images` | `256` | Cap on payload TOC entries this build will process (exposed to code as `OCA_TOC_MAX_IMAGES`). |
 | `[hardening] recheck_security_version` | `true` | Re-evaluate anti-rollback after the signature verifies (`OCA_RECHECK_SECURITY_VERSION`). |
 | `[secure_boot] disabled` | `false` | Declare a build that verifies no signature, and compile out the code that would. Required when no signature algorithm is on; refused alongside one, or alongside payload encryption. |

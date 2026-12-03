@@ -1239,7 +1239,12 @@ what `get_signature_cohort_enforce` and `get_signature_class_revoke` report:
   since it needs both anchors.
 - **Compiling Classic out is not the same thing.** `[variants] classic = false`
   refuses the Classic variant, but an OCA-PQC manifest signed only
-  classically still verifies.
+  classically still verifies. `test/build_configs/pqc_only.toml` is that
+  build, with every classical algorithm on.
+- **Or by build.** Turn off every `[signature_classic]` algorithm and both
+  `[der]` encodings. A manifest that names a classical signature type, hybrid
+  included, is then refused with `ALGORITHM_NOT_ENABLED`, and only manifests
+  that enforce the PQC class alone verify.
 
 **Reading a PQC refusal.**
 

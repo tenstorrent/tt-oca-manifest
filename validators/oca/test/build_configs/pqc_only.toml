@@ -1,9 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 #
-# Build configuration for the `pqc-only` target: lib/oca_config.toml with
-# Classic compiled out: OCA-Classic manifests are refused with
+# Build configuration for the `pqc-only` target: lib/oca_config.toml with the
+# OCA-Classic variant compiled out, so OCA-Classic manifests are refused with
 # OCA_FAIL_UNSUPPORTED_VARIANT.
+#
+# "Only" is about the manifest layout, not the signature. The classical
+# algorithms stay on because an OCA-PQC manifest can be signed classically,
+# with ML-DSA-87, or with both, and this build verifies all three. For a build
+# that verifies PQC signatures alone, also turn every [signature_classic]
+# algorithm and both [der] encodings off: a classically signed or hybrid
+# manifest is then refused with OCA_FAIL_ALGORITHM_NOT_ENABLED.
 
 [variants]
 classic = false

@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 #
 # Build configuration for the `classic-only` target: lib/oca_config.toml with
-# PQC compiled out: OCA-PQC manifests are refused with
-# OCA_FAIL_UNSUPPORTED_VARIANT. ML-DSA-87 is off because no Classic manifest
-# carries a PQC signature.
+# the OCA-PQC variant compiled out, so OCA-PQC manifests are refused with
+# OCA_FAIL_UNSUPPORTED_VARIANT. ML-DSA-87 is off because no OCA-Classic
+# manifest carries a PQC signature.
 
 [variants]
 classic = true
