@@ -7,8 +7,8 @@
 # manifest carries a PQC signature.
 
 [variants]
-classic = true
-pqc = false
+oca_classic = true
+oca_pqc = false
 
 [limits]
 toc_max_images = 256

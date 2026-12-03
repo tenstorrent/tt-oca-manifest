@@ -316,7 +316,7 @@ def test_the_make_snippet_follows_a_switch_to_an_older_file(tmp_path):
     environment = tool_path(tmp_path)
     make(root, environment)
     older = older_config(root, "older.toml",
-                         **{"variants.pqc": False, "signature_pqc.ml_dsa_87": False})
+                         **{"variants.oca_pqc": False, "signature_pqc.ml_dsa_87": False})
     age(os.path.join(root, "build"))
     output = make(root, environment, "OCA_CONFIG=board/older.toml").stdout
     assert any(VENDORED_LIB in line for line in compiled(output))
@@ -376,7 +376,7 @@ def test_print_compiles_a_callback_only_when_its_algorithm_is_on(tmp_path):
 
     shutil.rmtree(os.path.join(root, "build"))
     older_config(root, "oca_config.toml",
-                 **{"variants.pqc": False, "signature_pqc.ml_dsa_87": False})
+                 **{"variants.oca_pqc": False, "signature_pqc.ml_dsa_87": False})
     make(root, environment)
     assert os.path.exists(os.path.join(root, "build", "app"))
     assert not os.path.exists(os.path.join(root, "build", ML_DSA_OBJECT))
@@ -497,7 +497,7 @@ def test_the_cmake_snippet_follows_a_switch_to_an_older_file(tmp_path, generator
     root, environment = cmake_project(tmp_path, generator)
     cmake_build(root, environment)
     older = older_config(root, "older.toml",
-                         **{"variants.pqc": False, "signature_pqc.ml_dsa_87": False})
+                         **{"variants.oca_pqc": False, "signature_pqc.ml_dsa_87": False})
     lists = os.path.join(root, "CMakeLists.txt")
     with open(lists) as handle:
         text = handle.read()

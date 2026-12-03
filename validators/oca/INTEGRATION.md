@@ -1147,7 +1147,7 @@ verification, and the AND of a hybrid manifest. What a device adds is the
 PQC half of each callback, plus a decision the library leaves to you.
 
 **1. Keep PQC compiled in, and budget for its body.** The build
-configuration's `[variants] pqc` defaults to `true`. An OCA-PQC body is 36864 bytes against Classic's 4096, and in
+configuration's `[variants] oca_pqc` defaults to `true`. An OCA-PQC body is 36864 bytes against Classic's 4096, and in
 the staged flow it stays resident from authentication through the payload step.
 The verify callback reads the signed region, key and signature straight out of
 that buffer, so it needs no copy of its own.
@@ -1237,10 +1237,11 @@ what `get_signature_cohort_enforce` and `get_signature_class_revoke` report:
   `OCA_FAIL_ROOT_KEY_UNAUTHORIZED` for `OCA_KEY_ALGO_CLASSIC`. Only manifests
   that enforce the PQC class alone verify; a hybrid manifest is refused too,
   since it needs both anchors.
-- **Compiling Classic out is not the same thing.** `[variants] classic = false`
-  refuses the Classic variant, but an OCA-PQC manifest signed only
-  classically still verifies. `test/build_configs/pqc_only.toml` is that
-  build, with every classical algorithm on.
+- **Compiling Classic out is not the same thing.**
+  `[variants] oca_classic = false` refuses the Classic variant, but an OCA-PQC
+  manifest signed only classically still verifies.
+  `test/build_configs/pqc_only.toml` is that build, with every classical
+  algorithm on.
 - **Or by build.** Turn off every `[signature_classic]` algorithm and both
   `[der]` encodings. A manifest that names a classical signature type, hybrid
   included, is then refused with `ALGORITHM_NOT_ENABLED`, and only manifests

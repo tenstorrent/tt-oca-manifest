@@ -17,9 +17,9 @@
 # OCA_FAIL_UNSUPPORTED_VARIANT instead of validated. At least one must be true.
 # A variant is a manifest layout, not a signature class. An OCA-PQC manifest
 # can be signed classically, with PQC, or with both, so [signature_classic]
-# applies even when classic is false here.
-classic = true
-pqc = true
+# applies even when oca_classic is false.
+oca_classic = true
+oca_pqc = true
 
 [limits]
 # Most payload TOC entries this build processes, 1 to 4294967295. The format
@@ -60,9 +60,9 @@ rsa_3072_pkcs1v15_sha256 = true
 ecdsa_p256_sha256 = true
 
 [signature_pqc]
-# Post-quantum signature algorithms this build verifies; needs [variants] pqc.
-# The format also defines ml_dsa_44, ml_dsa_65 and the six slh_dsa_* parameter
-# sets, which are not implemented yet.
+# Post-quantum signature algorithms this build verifies; needs [variants]
+# oca_pqc. The format also defines ml_dsa_44, ml_dsa_65 and the six slh_dsa_*
+# parameter sets, which are not implemented yet.
 ml_dsa_87 = true
 
 [der]

@@ -129,10 +129,10 @@ def test_a_tree_with_a_generator_builds_from_its_own_default(tmp_path):
 
 
 def test_a_tree_whose_default_config_is_invalid_reports_the_failure(tmp_path):
-    lib = make_lib_tree(tmp_path / "lib", "[variants]\nclassic = 1\n")
+    lib = make_lib_tree(tmp_path / "lib", "[variants]\noca_classic = 1\n")
     error = equivalence.generate_config_header(str(lib), str(tmp_path / "out"))
     assert isinstance(error, str)
-    assert "variants.classic must be true or false" in error
+    assert "variants.oca_classic must be true or false" in error
 
 
 def test_a_failed_config_generation_stops_the_build(tmp_path):

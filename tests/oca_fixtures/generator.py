@@ -62,8 +62,8 @@ DECLARATIONS = {"OCA_CFG_SECURE_BOOT_DISABLED"}
 
 # The settings these tests change most, by the short names their calls use.
 SHORT_NAMES = {
-    "classic": "variants.classic",
-    "pqc": "variants.pqc",
+    "oca_classic": "variants.oca_classic",
+    "oca_pqc": "variants.oca_pqc",
     "toc_max_images": "limits.toc_max_images",
     "recheck_security_version": "hardening.recheck_security_version",
     "secure_boot_disabled": "secure_boot.disabled",
@@ -94,8 +94,8 @@ UNIT_TEST_CONFIGURATIONS = [
     pytest.param({"toc_max_images": "16", "recheck_security_version": "false"},
                  ("test_anti_rollback_evaluated_once_when_recheck_disabled",),
                  id="small-toc-no-recheck"),
-    pytest.param({"pqc": "false", "ml_dsa_87": "false"}, (), id="classic-only"),
-    pytest.param({"classic": "false"}, (), id="pqc-only"),
+    pytest.param({"oca_pqc": "false", "ml_dsa_87": "false"}, (), id="classic-only"),
+    pytest.param({"oca_classic": "false"}, (), id="pqc-only"),
     pytest.param({"ecdsa": "false", "der_ecdsa": "false", "ml_dsa_87": "false",
                   "der_rsa": "false", "aes_128": "false"}, (),
                  id="rsa-raw-keys-aes-256"),

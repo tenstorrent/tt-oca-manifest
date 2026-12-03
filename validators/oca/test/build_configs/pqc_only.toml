@@ -13,8 +13,8 @@
 # manifest is then refused with OCA_FAIL_ALGORITHM_NOT_ENABLED.
 
 [variants]
-classic = false
-pqc = true
+oca_classic = false
+oca_pqc = true
 
 [limits]
 toc_max_images = 256

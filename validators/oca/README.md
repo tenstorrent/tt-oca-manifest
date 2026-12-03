@@ -221,15 +221,15 @@ out — every row from `[secure_boot]` down — is off.
 
 | Key | Default | Effect |
 |---|---|---|
-| `[variants] classic` | `true` | Accept the `OCAC` variant, OCA-Classic. This is the manifest layout, not the classical signature class: `[signature_classic]` applies to both variants. |
-| `[variants] pqc` | `true` | Accept the `OCAP` variant, OCA-PQC, which can be signed classically, with PQC, or with both. |
+| `[variants] oca_classic` | `true` | Accept the `OCAC` variant, OCA-Classic. This is the manifest layout, not the classical signature class: `[signature_classic]` applies to both variants. |
+| `[variants] oca_pqc` | `true` | Accept the `OCAP` variant, OCA-PQC, which can be signed classically, with PQC, or with both. |
 | `[limits] toc_max_images` | `256` | Cap on payload TOC entries this build will process (exposed to code as `OCA_TOC_MAX_IMAGES`). |
 | `[hardening] recheck_security_version` | `true` | Re-evaluate anti-rollback after the signature verifies (`OCA_RECHECK_SECURITY_VERSION`). |
 | `[secure_boot] disabled` | `false` | Declare a build that verifies no signature, and compile out the code that would. Required when no signature algorithm is on; refused alongside one, or alongside payload encryption. |
 | `[hash] sha2_256` | `true` | Compute SHA2-256 for `manifest_hash_type` and `payload_hash_type`. At least one hash must be on. |
 | `[signature_classic] rsa_3072_pkcs1v15_sha256` | `true` | Verify RSA-3072, RSASSA-PKCS1-v1_5, SHA-256. |
 | `[signature_classic] ecdsa_p256_sha256` | `true` | Verify ECDSA P-256, SHA-256. |
-| `[signature_pqc] ml_dsa_87` | `true` | Verify FIPS 204 ML-DSA-87. Needs `[variants] pqc`. |
+| `[signature_pqc] ml_dsa_87` | `true` | Verify FIPS 204 ML-DSA-87. Needs `[variants] oca_pqc`. |
 | `[der] rsa_public_key` | `true` | Accept DER (PKCS#1) RSA public keys. Needs an RSA algorithm. |
 | `[der] ecdsa_signature` | `true` | Accept DER ECDSA signatures. Needs an ECDSA algorithm. |
 | `[encryption_cipher] aes_128_cbc` | `true` | Decrypt AES-128-CBC payloads. |

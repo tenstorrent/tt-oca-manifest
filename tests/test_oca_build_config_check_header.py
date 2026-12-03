@@ -187,7 +187,7 @@ UNGENERATED_HEADERS = [
                  "declares [secure_boot] disabled but enables payload encryption",
                  id="secure-boot-disabled-with-encryption"),
     pytest.param({"values": {"OCA_CFG_VARIANT_PQC": "0"}},
-                 "enables a PQC signature algorithm without [variants] pqc",
+                 "enables a PQC signature algorithm without [variants] oca_pqc",
                  id="pqc-signature-without-pqc"),
     pytest.param({"values": {"OCA_CFG_HASH_SHA2_256": "0"}},
                  "enables no hash",
@@ -370,8 +370,8 @@ def test_a_header_missing_a_setting_is_refused(tmp_path, setting):
 
 
 @pytest.mark.parametrize("define, key", [
-    ("-DOCA_SUPPORT_CLASSIC=0", "[variants] classic / pqc"),
-    ("-DOCA_SUPPORT_PQC=0", "[variants] classic / pqc"),
+    ("-DOCA_SUPPORT_CLASSIC=0", "[variants] oca_classic / oca_pqc"),
+    ("-DOCA_SUPPORT_PQC=0", "[variants] oca_classic / oca_pqc"),
     ("-DOCA_TOC_MAX_IMAGES=32", "[limits] toc_max_images"),
     ("-DOCA_RECHECK_SECURITY_VERSION=0", "[hardening] recheck_security_version"),
 ])

@@ -12,8 +12,8 @@
 # a part that enforces secure boot, and never commits device state.
 
 [variants]
-classic = true
-pqc = true
+oca_classic = true
+oca_pqc = true
 
 [limits]
 toc_max_images = 256

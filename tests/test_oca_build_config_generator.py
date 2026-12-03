@@ -100,8 +100,8 @@ def test_an_unknown_section_is_refused():
 def test_an_unknown_key_is_refused():
     """A misspelled setting is refused, not ignored while its intended value is
     silently missing."""
-    text = config_text().replace("pqc = true", "pqc = true\npcq = false")
-    assert problems_for(text) == ["unknown key variants.pcq"]
+    text = config_text().replace("oca_pqc = true", "oca_pqc = true\noca_pcq = false")
+    assert problems_for(text) == ["unknown key variants.oca_pcq"]
 
 
 def test_a_section_that_is_not_a_table_is_refused():
@@ -112,8 +112,8 @@ def test_a_section_that_is_not_a_table_is_refused():
 
 @pytest.mark.parametrize("value", ["1", "0", '"true"', "[]"])
 def test_a_true_false_setting_takes_only_true_or_false(value):
-    assert problems_for(config_text(classic=value)) == [
-        f"variants.classic must be true or false, not "
+    assert problems_for(config_text(oca_classic=value)) == [
+        f"variants.oca_classic must be true or false, not "
         f"{gen_config.tomllib.loads('v = ' + value)['v']!r}"]
 
 
@@ -136,8 +136,8 @@ def test_a_count_at_either_end_of_its_range_is_accepted(value):
 
 
 def test_a_build_that_accepts_no_variant_is_refused():
-    assert problems_for(config_text(classic="false", pqc="false", ml_dsa_87="false")) == [
-        "[variants] must enable at least one of classic and pqc"]
+    assert problems_for(config_text(oca_classic="false", oca_pqc="false", ml_dsa_87="false")) == [
+        "[variants] must enable at least one of oca_classic and oca_pqc"]
 
 
 # ---------------------------------------------------------------------------
@@ -274,8 +274,8 @@ def test_one_signature_algorithm_is_enough():
 
 
 def test_a_pqc_signature_needs_the_pqc_variant():
-    assert problems_for(config_text(pqc="false")) == [
-        "signature_pqc.ml_dsa_87 needs [variants] pqc, the only variant that "
+    assert problems_for(config_text(oca_pqc="false")) == [
+        "signature_pqc.ml_dsa_87 needs [variants] oca_pqc, the only variant that "
         "carries a PQC signature"]
 
 
@@ -342,11 +342,11 @@ def test_an_unimplemented_algorithm_generates_no_macro(tmp_path):
 
 
 def test_every_problem_is_reported_at_once():
-    problems = problems_for(config_text(classic="1", toc_max_images="0",
+    problems = problems_for(config_text(oca_classic="1", toc_max_images="0",
                                         extra="\n[extra]\n"))
     assert problems == [
         "unknown section [extra]",
-        "variants.classic must be true or false, not 1",
+        "variants.oca_classic must be true or false, not 1",
         f"limits.toc_max_images must be between 1 and {2**32 - 1}, not 0",
     ]
 
@@ -388,16 +388,16 @@ def test_a_missing_absolute_path_is_named_once(tmp_path):
 
 
 def test_an_invalid_configuration_raises_before_writing(tmp_path):
-    config = write_config(tmp_path, config_text(pqc="2"))
+    config = write_config(tmp_path, config_text(oca_pqc="2"))
     out = tmp_path / "gen" / "oca_config.h"
     with pytest.raises(gen_config.ConfigError) as caught:
         gen_config.generate(config, str(out))
-    assert caught.value.problems == ["variants.pqc must be true or false, not 2"]
+    assert caught.value.problems == ["variants.oca_pqc must be true or false, not 2"]
     assert not out.exists()
 
 
 def test_the_header_holds_every_setting_and_its_portfolio(tmp_path):
-    config = write_config(tmp_path, config_text(toc_max_images="32", pqc="false",
+    config = write_config(tmp_path, config_text(toc_max_images="32", oca_pqc="false",
                                                 ml_dsa_87="false"))
     header = gen_config.header_for_config(config)
     assert "#define OCA_CFG_FORMAT 1\n" in header
@@ -405,7 +405,7 @@ def test_the_header_holds_every_setting_and_its_portfolio(tmp_path):
     assert "#define OCA_CFG_VARIANT_CLASSIC 1\n" in header
     text = header_portfolio_text(header)
     assert "limits.toc_max_images=32\n" in text
-    assert "variants.pqc" not in text
+    assert "variants.oca_pqc" not in text
     assert text.splitlines() == sorted(text.splitlines())
     digest = gen_config.hashlib.sha256(text.encode("ascii")).digest()
     assert header_portfolio_digest(header) == digest
@@ -489,7 +489,7 @@ PORTFOLIO_CHANGES = {
     "der_ecdsa off": {"der_ecdsa": "false"},
     "aes_128 off": {"aes_128": "false"},
     "aes_256 off": {"aes_256": "false"},
-    "pqc off": {"pqc": "false", "ml_dsa_87": "false"},
+    "pqc off": {"oca_pqc": "false", "ml_dsa_87": "false"},
 }
 
 
@@ -562,7 +562,7 @@ def test_an_unchanged_header_is_not_rewritten(tmp_path):
 def test_a_changed_configuration_rewrites_the_header(tmp_path):
     out = tmp_path / "oca_config.h"
     gen_config.generate(write_config(tmp_path, config_text()), str(out))
-    changed = write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    changed = write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     assert gen_config.generate(changed, str(out)) is True
     assert "#define OCA_CFG_VARIANT_PQC 0\n" in out.read_text()
 
@@ -612,7 +612,7 @@ def test_a_failed_write_keeps_the_previous_header_and_leaves_no_temporary(
     out = tmp_path / "gen" / "oca_config.h"
     gen_config.generate(write_config(tmp_path, config_text()), str(out))
     previous = out.read_text()
-    changed = write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    changed = write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     monkeypatch.setattr(gen_config.os, "replace", refuse_to_replace)
     with pytest.raises(OSError):
         gen_config.generate(changed, str(out))
@@ -641,7 +641,7 @@ def test_the_header_gets_the_mode_any_new_file_would(tmp_path, restore_umask, ma
     out = tmp_path / "gen" / "oca_config.h"
     gen_config.generate(write_config(tmp_path, config_text()), str(out))
     assert out.stat().st_mode & 0o777 == mode
-    changed = write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    changed = write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     assert gen_config.generate(changed, str(out))
     assert out.stat().st_mode & 0o777 == mode
 
@@ -656,7 +656,7 @@ def test_writing_the_header_leaves_the_umask_alone(tmp_path, monkeypatch):
     monkeypatch.setattr(gen_config.os, "umask", refuse_to_set_the_umask)
     out = tmp_path / "gen" / "oca_config.h"
     assert gen_config.generate(write_config(tmp_path, config_text()), str(out))
-    changed = write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    changed = write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     assert gen_config.generate(changed, str(out))
 
 
@@ -740,13 +740,13 @@ def test_the_command_line_writes_and_reports_only_on_change(tmp_path, capsys):
 
 
 def test_the_command_line_exits_2_naming_every_problem(tmp_path, capsys):
-    config = write_config(tmp_path, config_text(classic="1", pqc="2"))
+    config = write_config(tmp_path, config_text(oca_classic="1", oca_pqc="2"))
     out = tmp_path / "oca_config.h"
     assert gen_config.main(["--config", config, "--out", str(out)]) == 2
     assert not out.exists()
     assert capsys.readouterr().err.splitlines() == [
-        f"gen_config: {config}: variants.classic must be true or false, not 1",
-        f"gen_config: {config}: variants.pqc must be true or false, not 2",
+        f"gen_config: {config}: variants.oca_classic must be true or false, not 1",
+        f"gen_config: {config}: variants.oca_pqc must be true or false, not 2",
     ]
 
 
@@ -809,7 +809,7 @@ def test_print_all_writes_every_setting(tmp_path, capsys):
 def test_print_all_states_the_portfolio_the_header_names(tmp_path, capsys):
     """Every line of --print-all that is not zero is a line of the portfolio,
     so a build system can name the header's portfolio from the file alone."""
-    config = write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    config = write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     assert gen_config.main(["--config", config, "--print-all"]) == 0
     lines = capsys.readouterr().out.splitlines()
     stated = "".join(f"{line}\n" for line in sorted(lines) if not line.endswith("=0"))
@@ -817,17 +817,17 @@ def test_print_all_states_the_portfolio_the_header_names(tmp_path, capsys):
 
 
 def test_print_refuses_an_invalid_configuration(tmp_path, capsys):
-    config = write_config(tmp_path, config_text(pqc="2"))
-    assert gen_config.main(["--config", config, "--print", "variants.pqc"]) == 2
+    config = write_config(tmp_path, config_text(oca_pqc="2"))
+    assert gen_config.main(["--config", config, "--print", "variants.oca_pqc"]) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "variants.pqc must be true or false, not 2" in captured.err
+    assert "variants.oca_pqc must be true or false, not 2" in captured.err
 
 
 @pytest.mark.parametrize("argv", [
     ["--config", "board.toml"],
     ["--config", "board.toml", "--out", "oca_config.h", "--check", "--print-all"],
-    ["--config", "board.toml", "--print", "variants.pqc", "--print-all"],
+    ["--config", "board.toml", "--print", "variants.oca_pqc", "--print-all"],
 ], ids=["no-out-nothing-to-print", "check-and-print", "print-twice"])
 def test_the_command_line_refuses_a_contradictory_request(argv):
     with pytest.raises(SystemExit) as caught:

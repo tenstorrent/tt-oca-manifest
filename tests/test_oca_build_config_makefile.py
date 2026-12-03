@@ -27,7 +27,7 @@ def test_a_config_variable_in_the_environment_does_not_choose_the_configuration(
     """CONFIG is a common name for an unrelated environment variable, so only the
     make command line names the build configuration."""
     build = tmp_path / "build"
-    stray = write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    stray = write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     result = run_make(build, str(build / "gen" / "oca_config.h"),
                       environment={"CONFIG": stray})
     assert result.returncode == 0, result.stdout + result.stderr
@@ -106,7 +106,7 @@ def test_a_changed_configuration_rebuilds_and_an_unchanged_one_does_not(tmp_path
     # make 3.81 compares timestamps to the whole second, so a header rewritten
     # in the same second as the objects would not look newer than them.
     time.sleep(1.1)
-    write_config(tmp_path, config_text(pqc="false", ml_dsa_87="false"))
+    write_config(tmp_path, config_text(oca_pqc="false", ml_dsa_87="false"))
     changed = run_make(build, f"CONFIG={config}", "lib")
     assert changed.returncode == 0
     assert variant_object.stat().st_mtime_ns != first, changed.stdout

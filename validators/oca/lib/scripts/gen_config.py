@@ -258,9 +258,9 @@ ENCODINGS = (
 )
 
 SETTINGS = (
-    Setting("variants", "classic", "OCA_CFG_VARIANT_CLASSIC", "bool",
+    Setting("variants", "oca_classic", "OCA_CFG_VARIANT_CLASSIC", "bool",
             "Honor OCA-Classic (OCAC) manifests"),
-    Setting("variants", "pqc", "OCA_CFG_VARIANT_PQC", "bool",
+    Setting("variants", "oca_pqc", "OCA_CFG_VARIANT_PQC", "bool",
             "Honor OCA-PQC (OCAP) manifests"),
     Setting("limits", "toc_max_images", "OCA_CFG_TOC_MAX_IMAGES", "count",
             "Most payload TOC entries this build processes",
@@ -384,7 +384,7 @@ def _cross_setting_problems(values: dict[str, int], enabled: set[str]) -> list[s
     problems = []
     if (values.get("OCA_CFG_VARIANT_CLASSIC") == 0
             and values.get("OCA_CFG_VARIANT_PQC") == 0):
-        problems.append("[variants] must enable at least one of classic and pqc")
+        problems.append("[variants] must enable at least one of oca_classic and oca_pqc")
     if not any(s.name in enabled for s in HASHES):
         problems.append("no hash is enabled: [hash] must enable at least one, "
                         "since every manifest carries a manifest_hash")
@@ -404,7 +404,7 @@ def _cross_setting_problems(values: dict[str, int], enabled: set[str]) -> list[s
     if values.get("OCA_CFG_VARIANT_PQC") == 0:
         for setting in PQC_SIGNATURES:
             if setting.name in enabled:
-                problems.append(f"{setting.name} needs [variants] pqc, the only "
+                problems.append(f"{setting.name} needs [variants] oca_pqc, the only "
                                 f"variant that carries a PQC signature")
     # A cipher is usable only with a key to decrypt under, so the three are
     # enabled together or not at all; a build that enables none refuses every

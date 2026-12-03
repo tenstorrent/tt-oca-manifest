@@ -38,7 +38,7 @@
 #define OCA_CONFIG_CHECK_H
 
 #if defined(OCA_SUPPORT_CLASSIC) || defined(OCA_SUPPORT_PQC)
-#error "OCA_SUPPORT_CLASSIC and OCA_SUPPORT_PQC are set by [variants] classic / pqc in the build configuration file, not with -D"
+#error "OCA_SUPPORT_CLASSIC and OCA_SUPPORT_PQC are set by [variants] oca_classic / oca_pqc in the build configuration file, not with -D"
 #endif
 #if defined(OCA_TOC_MAX_IMAGES)
 #error "OCA_TOC_MAX_IMAGES is set by [limits] toc_max_images in the build configuration file, not with -D"
@@ -142,7 +142,7 @@
 #undef OCA_CFG_IS_SWITCH
 
 #if !OCA_CFG_VARIANT_CLASSIC && !OCA_CFG_VARIANT_PQC
-#error "oca_config.h enables no manifest variant; [variants] must enable classic or pqc"
+#error "oca_config.h enables no manifest variant; [variants] must enable oca_classic or oca_pqc"
 #endif
 
 #if !OCA_CFG_HASH_SHA2_256
@@ -173,7 +173,7 @@
 #endif
 
 #if OCA_CFG_SIG_ML_DSA_87 && !OCA_CFG_VARIANT_PQC
-#error "oca_config.h enables a PQC signature algorithm without [variants] pqc"
+#error "oca_config.h enables a PQC signature algorithm without [variants] oca_pqc"
 #endif
 
 /* A DER encoding belongs to one family of algorithms, and is refused without
