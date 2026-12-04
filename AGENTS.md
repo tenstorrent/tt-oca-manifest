@@ -348,29 +348,39 @@ implementation, the principle wins and the convenient implementation is the bug.
 
 ### Cryptographic correctness (non-negotiable)
 
-All primitives — RSA-3072 PKCS#1 v1.5, ECDSA P-256 with RFC 6979 deterministic signing,
-ML-DSA-87 (FIPS 204), SHA-256, AES-128-CBC / AES-256-CBC, KBKDF — are invoked exclusively
-through the `cryptography` library or a vetted equivalent such as AWS KMS. No hand-rolled
-crypto, no ad-hoc constant-time routines, no experimental algorithm choices.
+All primitives — RSA-3072 PKCS#1 v1.5, ECDSA P-256 and P-384 with RFC 6979 deterministic
+signing, ML-DSA-87 (FIPS 204), SHA-256, SHA-384, AES-128-CBC / AES-256-CBC, KBKDF — are
+invoked exclusively through the `cryptography` library or a vetted equivalent such as AWS KMS.
+No hand-rolled crypto, no ad-hoc constant-time routines, no experimental algorithm choices.
 
 Supported signature algorithms are exactly RSA-3072 PKCS#1 v1.5 + SHA-256
-(`signature_type: 0x01`) and ECDSA P-256 + SHA-256 (`signature_type: 0x05`) for the classical
-class, and ML-DSA-87 (`signature_type_pqc: 0x33`) for the PQC class. ML-DSA-87 is pure FIPS 204
-ML-DSA signed over the raw signed region with the empty context. We do not pre-hash and do not
-use HashML-DSA. A signer or verifier that computes the message representative μ itself produces
-or accepts the same signature, so that is an implementation choice, not a different
-construction. ML-DSA-87 signs through the `local` authority only; the classical class signs
-through `local` or `aws`. The specification defines more values; the packer rejects them at
-config-load time. Adding another requires both boot ROM support and a deliberate amendment to
-these rules.
+(`signature_type: 0x01`), ECDSA P-256 + SHA-256 (`signature_type: 0x05`) and ECDSA P-384 +
+SHA-384 (`signature_type: 0x06`) for the classical class, and ML-DSA-87
+(`signature_type_pqc: 0x33`) for the PQC class. An ECDSA signature is over the digest its type
+names; `manifest_hash` and the payload hashes are SHA-256 whichever type signs. ML-DSA-87 is
+pure FIPS 204 ML-DSA signed over the raw signed region with the empty context. We do not
+pre-hash and do not use HashML-DSA. A signer or verifier that computes the message
+representative μ itself produces or accepts the same signature, so that is an implementation
+choice, not a different construction. ECDSA P-384 and ML-DSA-87 sign through the `local`
+authority only; RSA-3072 and ECDSA P-256 sign through `local` or `aws`. The specification
+defines more values; the packer rejects them at config-load time.
+
+That set is what the packer signs and the validator library implements. It does not say what a
+consumer accepts. Each consumer accepts only the algorithms its build configuration enables,
+and that holds for every algorithm above, so a producer signs with one its target enables.
+Adding an algorithm to the set requires the validator library to implement it and a deliberate
+amendment to these rules.
 
 Encryption, when enabled, is AES-CBC with KBKDF-derived keys, either 128- or 256-bit per the
-manifest's `encryption_type`; mode, key length and KDF parameters including the input-block
-construction must match the boot ROM's expectations.
+manifest's `encryption_type`. The packer fixes the mode, the key length and the KDF parameters,
+including the input-block construction; `README.md`, "Payload encryption", states them. A
+consumer's decryption callback must derive the key and decrypt the same way, or it cannot read
+the payload.
 
-Algorithm and parameter selection is bounded by what the boot ROM accepts, not by what is
-theoretically secure. Any deviation is rejected at config-load time with a precise error
-naming the offending field.
+Algorithm and parameter selection is bounded by the set this tooling implements, not by what
+is theoretically secure. Any deviation is rejected at config-load time with a precise error
+naming the offending field. A consumer's build configuration narrows that set to what it
+accepts, for hashes, ciphers and key derivation as for signatures.
 
 ### Deterministic and reproducible output
 

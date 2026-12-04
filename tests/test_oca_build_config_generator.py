@@ -269,7 +269,8 @@ def test_a_build_that_declares_secure_boot_disabled_decrypts_nothing():
 
 
 def test_one_signature_algorithm_is_enough():
-    text = config_text(rsa="false", ecdsa="false", der_rsa="false", der_ecdsa="false")
+    text = config_text(rsa="false", ecdsa="false", ecdsa_p384="false", der_rsa="false",
+                       der_ecdsa="false")
     assert problems_for(text) == []
 
 
@@ -282,25 +283,19 @@ def test_a_pqc_signature_needs_the_pqc_variant():
 @pytest.mark.parametrize("changes, problem", [
     ({"rsa": "false"},
      "der.rsa_public_key needs signature_classic.rsa_3072_pkcs1v15_sha256 enabled"),
-    ({"ecdsa": "false"},
-     "der.ecdsa_signature needs signature_classic.ecdsa_p256_sha256 enabled"),
+    ({"ecdsa": "false", "ecdsa_p384": "false"},
+     "der.ecdsa_signature needs one of signature_classic.ecdsa_p256_sha256, "
+     "signature_classic.ecdsa_p384_sha384 enabled"),
 ], ids=["rsa", "ecdsa"])
 def test_a_der_encoding_needs_an_algorithm_of_its_family(changes, problem):
-    """The message names only the algorithms a configuration can turn on."""
+    """The message names only the algorithms a configuration can turn on, and
+    with more than one to choose from it lists them all."""
     assert problems_for(config_text(**changes)) == [problem]
 
 
-def test_a_der_encoding_offers_every_implemented_algorithm_of_its_family(monkeypatch):
-    """With more than one to choose from, the message lists them all."""
-    der = next(s for s in gen_config.SETTINGS if s.name == "der.ecdsa_signature")
-    second = gen_config.Setting("signature_classic", "ecdsa_p384_sha384",
-                                "OCA_CFG_SIG_ECDSA_P384_SHA384", "bool", "ECDSA P-384",
-                                required=False, code=0x06)
-    settings = tuple(second if s.name == second.name else s for s in gen_config.SETTINGS)
-    monkeypatch.setattr(gen_config, "SETTINGS", settings)
-    problems = gen_config._cross_setting_problems({}, {der.name})
-    assert ("der.ecdsa_signature needs one of signature_classic.ecdsa_p256_sha256, "
-            "signature_classic.ecdsa_p384_sha384 enabled") in problems
+@pytest.mark.parametrize("turned_off", ["ecdsa", "ecdsa_p384"])
+def test_a_der_encoding_needs_only_one_algorithm_of_its_family(turned_off):
+    assert problems_for(config_text(**{turned_off: "false"})) == []
 
 
 @pytest.mark.parametrize("der_rsa, der_ecdsa", [("false", "true"), ("true", "false"),

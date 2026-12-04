@@ -90,6 +90,8 @@ _PINNED = {
         37180, "24eaca9a37f9f468708d252231ea35a7db89d887f054b2f2857c9316865e01ec"),
     "validators/oca/test/fixtures/configs/pqc_hybrid_ecdsa.yaml": (
         37180, "3d3db6c0954ad2dd06e20ee8f2f5b326073e5f214755bfff7175a937fba3b9cc"),
+    "validators/oca/test/fixtures/configs/pqc_hybrid_ecdsa_p384.yaml": (
+        37180, "ac43db0aff784aeb47e3ff100a4e4fbffd7539c3b658d362bb2699c5a8c40051"),
     "validators/oca/test/fixtures/configs/pqc_hybrid_rsa.yaml": (
         37180, "97496130eb296ca9bc3ad3d322bfaf5f84ac4bd3915914aea73cdcb64bc716e6"),
     "validators/oca/test/fixtures/configs/pqc_secure_mldsa.yaml": (
@@ -98,6 +100,10 @@ _PINNED = {
         37180, "1d12fcd74ed2cd837f97e5802d7da91904285603e548bc2c6163079c56e4c19d"),
     "validators/oca/test/fixtures/configs/secure_ecdsa.yaml": (
         4412, "02805cd27008fef796e0959389c6c285d5aa471bb3a0dc02e6532fe78ea1b8ab"),
+    "validators/oca/test/fixtures/configs/secure_ecdsa_p384.yaml": (
+        4412, "96ae1357b96d4b8f5288bf9fba06505bebdf5dcf8df47550cdb348b26573f5ee"),
+    "validators/oca/test/fixtures/configs/secure_ecdsa_p384_der.yaml": (
+        4412, "8f2947cc01537633713c3ab75404c955a29be2f04f7d437c7ef67f4d5bb0f254"),
     "validators/oca/test/fixtures/configs/secure_rsa.yaml": (
         4412, "2a0d0eecef8089e98f868c7ecf6847efc4c310416ff348c5043c7d4b147ce091"),
     "validators/oca/test/fixtures/configs/secure_rsa_der.yaml": (

@@ -37,6 +37,9 @@ static const oca_signature_algorithm_t CLASSICAL_SIGNATURES[] = {
     /* Raw key: SEC1 uncompressed point; raw signature: r || s. */
     { 0x05u, 65u, 64u, OCA_DER_UNDEFINED, ECDSA_SIGNATURE_DER, 72u },
 #endif
+#if OCA_CFG_SIG_ECDSA_P384_SHA384
+    { 0x06u, 97u, 96u, OCA_DER_UNDEFINED, ECDSA_SIGNATURE_DER, 104u },
+#endif
     { 0x00u, 0u, 0u, OCA_DER_UNDEFINED, OCA_DER_UNDEFINED, 0u },
 };
 

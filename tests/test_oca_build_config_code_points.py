@@ -264,7 +264,7 @@ def test_a_code_point_the_library_resolves_differently_is_reported(
 # Each table's end row, with the rows before it so the text is unique, and the
 # same row given a type the format defines.
 END_ROW_TYPES = [
-    pytest.param("ECDSA_SIGNATURE_DER, 72u },\n#endif\n    { 0x00u,", "0x06u",
+    pytest.param("ECDSA_SIGNATURE_DER, 104u },\n#endif\n    { 0x00u,", "0x07u",
                  id="classical-signatures"),
     pytest.param("OCA_DER_UNDEFINED, 0u },\n#endif\n    { 0x00u,", "0x31u",
                  id="pqc-signatures"),

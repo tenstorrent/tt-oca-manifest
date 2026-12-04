@@ -86,7 +86,7 @@ oca_hw_result_t cli_get_version(oca_version_level_t level,
 
 /* Whether an anchor of the key's own family can hold it: a primitive of that
  * family, in an encoding the format defines for that primitive's key. RSA-3072
- * keys come raw or as PKCS#1 DER, a P-256 key and an ML-DSA-87 key raw only. */
+ * keys come raw or as PKCS#1 DER, an ECDSA key and an ML-DSA-87 key raw only. */
 static int key_is_anchorable(const oca_crypto_blob_t *public_key)
 {
     oca_encoding_t enc = public_key->encoding;
@@ -97,7 +97,8 @@ static int key_is_anchorable(const oca_crypto_blob_t *public_key)
     if (public_key->primitive_type == OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256) {
         return enc == OCA_ENCODING_RAW || enc == OCA_ENCODING_DER;
     }
-    return public_key->primitive_type == OCA_PRIMITIVE_ECDSA_P256_SHA256
+    return (public_key->primitive_type == OCA_PRIMITIVE_ECDSA_P256_SHA256
+            || public_key->primitive_type == OCA_PRIMITIVE_ECDSA_P384_SHA384)
            && enc == OCA_ENCODING_RAW;
 }
 

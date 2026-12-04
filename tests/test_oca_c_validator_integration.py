@@ -162,7 +162,8 @@ def _run_cli_at(cli: str, args: list[str]) -> subprocess.CompletedProcess:
     ["basic", "control_plane", "secure_rsa", "secure_ecdsa", "all_constraints",
      "pqc_basic", "pqc_secure_rsa", "encrypted_aes", "encrypted_aes_pqc",
      "multi_image", "secure_rsa_e3", "secure_rsa_der", "secure_rsa_e3_der",
-     "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa"],
+     "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa",
+     "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384"],
 )
 def test_cli_pass_for_each_fixture(fixture):
     bin_path = _pack_fixture(fixture)
@@ -1351,14 +1352,15 @@ def _default_toc_max_images() -> int:
         return tomllib.load(handle)["limits"]["toc_max_images"]
 
 
-def _build_config_text(toc_max_images=256, rsa=True, ecdsa=True, ml_dsa=True,
-                       der_rsa=True, der_ecdsa=True, aes_128=True, aes_256=True,
-                       encryption=True) -> str:
+def _build_config_text(toc_max_images=256, rsa=True, ecdsa=True, ecdsa_p384=True,
+                       ml_dsa=True, der_rsa=True, der_ecdsa=True, aes_128=True,
+                       aes_256=True, encryption=True) -> str:
     """A complete build configuration: the shipped default, with the given changes."""
     return build_config.config_text({
         "limits.toc_max_images": toc_max_images,
         "signature_classic.rsa_3072_pkcs1v15_sha256": rsa,
         "signature_classic.ecdsa_p256_sha256": ecdsa,
+        "signature_classic.ecdsa_p384_sha384": ecdsa_p384,
         "signature_pqc.ml_dsa_87": ml_dsa,
         "der.rsa_public_key": der_rsa,
         "der.ecdsa_signature": der_ecdsa,
@@ -1487,7 +1489,7 @@ def test_the_toc_cap_follows_the_build_configuration(tmp_path):
 
 @pytest.fixture(scope="module")
 def ecdsa_raw_only_cli(tmp_path_factory):
-    """ECDSA P-256 with raw signatures only: no RSA, no ML-DSA, no DER."""
+    """ECDSA, both curves, with raw signatures only: no RSA, no ML-DSA, no DER."""
     return _configured_cli(str(tmp_path_factory.mktemp("ecdsa-raw-only")),
                            _build_config_text(rsa=False, ml_dsa=False,
                                               der_rsa=False, der_ecdsa=False))
@@ -1498,9 +1500,17 @@ def rsa_raw_only_cli(tmp_path_factory):
     """RSA-3072 with raw public keys only, and AES-256-CBC only: no ECDSA, no
     ML-DSA, no DER, no AES-128-CBC."""
     return _configured_cli(str(tmp_path_factory.mktemp("rsa-raw-only")),
-                           _build_config_text(ecdsa=False, ml_dsa=False,
-                                              der_rsa=False, der_ecdsa=False,
-                                              aes_128=False))
+                           _build_config_text(ecdsa=False, ecdsa_p384=False,
+                                              ml_dsa=False, der_rsa=False,
+                                              der_ecdsa=False, aes_128=False))
+
+
+@pytest.fixture(scope="module")
+def ecdsa_p384_only_cli(tmp_path_factory):
+    """ECDSA P-384 alone, with DER signatures: no RSA, no P-256, no ML-DSA."""
+    return _configured_cli(str(tmp_path_factory.mktemp("ecdsa-p384-only")),
+                           _build_config_text(rsa=False, ecdsa=False, ml_dsa=False,
+                                              der_rsa=False))
 
 
 @pytest.fixture(scope="module")
@@ -1515,10 +1525,18 @@ def no_encryption_cli(tmp_path_factory):
     ("ecdsa_raw_only_cli", "secure_rsa", "ALGORITHM_NOT_ENABLED"),
     ("ecdsa_raw_only_cli", "pqc_secure_mldsa", "ALGORITHM_NOT_ENABLED"),
     ("ecdsa_raw_only_cli", "pqc_hybrid_ecdsa", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_raw_only_cli", "secure_ecdsa_p384", "PASS"),
+    ("ecdsa_raw_only_cli", "secure_ecdsa_p384_der", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "secure_ecdsa_p384", "PASS"),
+    ("ecdsa_p384_only_cli", "secure_ecdsa_p384_der", "PASS"),
+    ("ecdsa_p384_only_cli", "secure_ecdsa", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "secure_rsa", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "pqc_hybrid_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "secure_rsa", "PASS"),
     ("rsa_raw_only_cli", "pqc_secure_rsa", "PASS"),
     ("rsa_raw_only_cli", "secure_rsa_der", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "secure_ecdsa", "ALGORITHM_NOT_ENABLED"),
+    ("rsa_raw_only_cli", "secure_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "pqc_hybrid_rsa", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "encrypted_aes", "PASS"),
     ("rsa_raw_only_cli", "encrypted_aes_pqc", "ALGORITHM_NOT_ENABLED"),
@@ -2405,6 +2423,7 @@ def test_cli_help_documents_every_exit_code():
 RSA_F4_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "rsa_private_key.f4.pem")
 RSA_E3_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "rsa_private_key.e3.pem")
 EC_P256_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "ec_private_key.pem")
+EC_P384_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "ec_p384_private_key.pem")
 
 
 def _public_key_of(key_path: str):
@@ -2436,7 +2455,8 @@ def _rsa_der_key_digest(key_path: str) -> str:
 
 
 def _ec_raw_point_digest(public_key) -> str:
-    """SHA-256 of a P-256 key's 65-byte SEC1 uncompressed point."""
+    """SHA-256 of an EC key's SEC1 uncompressed point: 65 bytes for P-256, 97
+    for P-384."""
     from cryptography.hazmat.primitives import serialization
 
     return _sha256_hex(public_key.public_bytes(
@@ -2492,20 +2512,36 @@ def test_cli_rejects_a_malformed_root_key_digest(digest_first, bad_digest):
     ("secure_rsa_der", _rsa_der_key_digest, RSA_F4_KEY),
     ("secure_rsa_e3_der", _rsa_der_key_digest, RSA_E3_KEY),
     ("secure_ecdsa", _ec_raw_key_digest, EC_P256_KEY),
-], ids=["rsa-raw", "rsa-der", "rsa-e3-der", "ecdsa-raw"])
+    ("secure_ecdsa_p384", _ec_raw_key_digest, EC_P384_KEY),
+], ids=["rsa-raw", "rsa-der", "rsa-e3-der", "ecdsa-raw", "ecdsa-p384-raw"])
 def test_cli_classical_anchor_authorizes_every_key_shape(fixture, digest_of, key_path):
     """Every classical key the format can carry has an anchor: raw and PKCS#1
-    DER RSA-3072, and a raw P-256 point."""
+    DER RSA-3072, and a raw P-256 or P-384 point."""
     _assert_passed(_run_cli(["--manifest", _pack_fixture(fixture),
                              "--root-key-digest", digest_of(key_path)]))
 
 
-def test_cli_classical_anchor_refuses_another_ecdsa_key():
+@pytest.mark.parametrize("fixture,curve_name", [
+    ("secure_ecdsa", "SECP256R1"),
+    ("secure_ecdsa_p384", "SECP384R1"),
+])
+def test_cli_classical_anchor_refuses_another_ecdsa_key(fixture, curve_name):
     from cryptography.hazmat.primitives.asymmetric import ec
 
-    other = _ec_raw_point_digest(ec.generate_private_key(ec.SECP256R1()).public_key())
-    _assert_refused(_run_cli(["--manifest", _pack_fixture("secure_ecdsa"),
+    curve = getattr(ec, curve_name)
+    other = _ec_raw_point_digest(ec.generate_private_key(curve()).public_key())
+    _assert_refused(_run_cli(["--manifest", _pack_fixture(fixture),
                               "--root-key-digest", other]), "ROOT_KEY_UNAUTHORIZED")
+
+
+@pytest.mark.parametrize("fixture,anchor_key", [
+    ("secure_ecdsa", EC_P384_KEY),
+    ("secure_ecdsa_p384", EC_P256_KEY),
+])
+def test_cli_an_ecdsa_anchor_refuses_a_key_on_the_other_curve(fixture, anchor_key):
+    _assert_refused(_run_cli(["--manifest", _pack_fixture(fixture),
+                              "--root-key-digest", _ec_raw_key_digest(anchor_key)]),
+                    "ROOT_KEY_UNAUTHORIZED")
 
 
 @pytest.mark.parametrize("fixture,digest_of", [
@@ -2523,7 +2559,8 @@ def test_cli_an_anchor_binds_the_key_encoding(fixture, digest_of):
 @pytest.mark.parametrize("fixture,digest_of,key_path", [
     ("secure_rsa_der", _rsa_der_key_digest, RSA_F4_KEY),
     ("secure_ecdsa", _ec_raw_key_digest, EC_P256_KEY),
-], ids=["rsa-der", "ecdsa-raw"])
+    ("secure_ecdsa_p384", _ec_raw_key_digest, EC_P384_KEY),
+], ids=["rsa-der", "ecdsa-raw", "ecdsa-p384-raw"])
 def test_cli_classical_anchor_covers_the_whole_key(tmp_path, fixture, digest_of, key_path):
     """The last declared byte of the key — the end of the DER exponent, the end
     of the point's Y coordinate — is under the digest too."""
@@ -2578,8 +2615,9 @@ def test_cli_non_secure_bundle_with_populated_signing_fields_validates(
 # ---------------------------------------------------------------------------
 
 ML_DSA_87_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "mldsa87_private_key.pem")
-MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa"]
-HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa"]
+MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa",
+                  "pqc_hybrid_ecdsa_p384"]
+HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
 
 _SIGNATURE_PQC_SPAN = slice(oca_constants.OFF_SIGNATURE_PQC,
                             oca_constants.OFF_SIGNATURE_PQC
@@ -2788,6 +2826,11 @@ _FIXTURE_ANCHORS = [
     ("pqc_secure_mldsa", "--root-key-digest-pqc", "signing_key_file_pqc", _mldsa_key_digest),
     ("pqc_hybrid_ecdsa", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
     ("pqc_hybrid_ecdsa", "--root-key-digest-pqc", "signing_key_file_pqc", _mldsa_key_digest),
+    ("secure_ecdsa_p384", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
+    ("secure_ecdsa_p384_der", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
+    ("pqc_hybrid_ecdsa_p384", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
+    ("pqc_hybrid_ecdsa_p384", "--root-key-digest-pqc", "signing_key_file_pqc",
+     _mldsa_key_digest),
 ]
 
 
@@ -3053,12 +3096,78 @@ def _with_public_key_size_classic(fixture: str, delta: int) -> bytearray:
     return data
 
 
-@pytest.mark.parametrize("fixture", ["secure_rsa_der", "secure_ecdsa", "pqc_hybrid_rsa"])
+@pytest.mark.parametrize("fixture", ["secure_rsa_der", "secure_ecdsa", "pqc_hybrid_rsa",
+                                     "secure_ecdsa_p384", "secure_ecdsa_p384_der"])
 def test_cli_a_resigned_classical_bundle_still_verifies(tmp_path, fixture):
     """The control for every re-signed refusal below: re-signing alone changes
     nothing a verifier objects to."""
     _assert_passed(_run_bundle(tmp_path, _with_public_key_size_classic(fixture, 0),
                                f"{fixture}_resigned"))
+
+
+# (fixture, signing key, coordinate width, the type's digest, the other ECDSA
+# type's digest)
+_RAW_ECDSA_FIXTURES = [
+    ("secure_ecdsa", EC_P256_KEY, 32, "SHA256", "SHA384"),
+    ("secure_ecdsa_p384", EC_P384_KEY, 48, "SHA384", "SHA256"),
+]
+_RAW_ECDSA_IDS = ["p256", "p384"]
+
+
+def _with_ecdsa_signature_under(fixture: str, key_path: str, width: int,
+                                digest_name: str) -> bytearray:
+    """`fixture` with its raw signature replaced by one its own key makes over
+    the same signed region, hashed with the digest named."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+    data = _fixture_bytes(fixture)
+    with open(key_path, "rb") as f:
+        key = serialization.load_pem_private_key(f.read(), password=None)
+    region = bytes(data[:oca_constants.OCA_CLASSIC_SIGNED_REGION_END])
+    r, s = decode_dss_signature(key.sign(region, ec.ECDSA(getattr(hashes, digest_name)())))
+    start = oca_constants.OFF_SIGNATURE_CLASSIC
+    data[start:start + 2 * width] = r.to_bytes(width, "big") + s.to_bytes(width, "big")
+    return data
+
+
+@pytest.mark.parametrize("fixture,key_path,width,digest,other_digest", _RAW_ECDSA_FIXTURES,
+                         ids=_RAW_ECDSA_IDS)
+def test_cli_verifies_an_ecdsa_signature_under_its_own_digest_only(
+        tmp_path, fixture, key_path, width, digest, other_digest):
+    """A signature the right key makes over the right bytes is refused when it
+    was hashed with the other ECDSA type's digest. The same replacement hashed
+    with the type's own digest passes, so the digest is what is refused."""
+    flags = _read_flags(fixture)
+    own = _with_ecdsa_signature_under(fixture, key_path, width, digest)
+    _assert_passed(_run_bundle(tmp_path, own, f"{fixture}_{digest}", flags=flags))
+    other = _with_ecdsa_signature_under(fixture, key_path, width, other_digest)
+    _assert_refused(_run_bundle(tmp_path, other, f"{fixture}_{other_digest}", flags=flags),
+                    "SIGNATURE")
+
+
+@pytest.mark.parametrize("fixture", ["secure_ecdsa", "secure_ecdsa_p384",
+                                     "secure_ecdsa_p384_der"])
+def test_cli_ecdsa_rejects_a_flipped_signed_byte(tmp_path, fixture):
+    """manifest_hash is re-sealed, so the signature is what refuses the change."""
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    _reseal_manifest_hash(data)
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_signed",
+                                flags=_read_flags(fixture)), "SIGNATURE")
+
+
+@pytest.mark.parametrize("fixture,width", [("secure_ecdsa", 32), ("secure_ecdsa_p384", 48)],
+                         ids=_RAW_ECDSA_IDS)
+@pytest.mark.parametrize("which", ["first", "last"])
+def test_cli_ecdsa_rejects_a_flipped_signature_byte(tmp_path, fixture, width, which):
+    """The first byte of r and the last byte of s both count."""
+    data = _fixture_bytes(fixture)
+    index = 0 if which == "first" else 2 * width - 1
+    data[oca_constants.OFF_SIGNATURE_CLASSIC + index] ^= 0x01
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_sig_{which}",
+                                flags=_read_flags(fixture)), "SIGNATURE")
 
 
 @pytest.mark.parametrize("fixture", ["secure_rsa_der", "secure_rsa_e3_der"])
@@ -3089,8 +3198,10 @@ def test_cli_refuses_a_der_key_longer_than_its_declared_size(tmp_path, fixture):
      "ALGORITHM_RESERVED"),
     ("secure_ecdsa", oca_constants.OFF_PUBLIC_KEY_ENCODING_CLASSIC,
      oca_constants.OcaClassicPublicKeyEncoding.ASN1_DER.value, "CRYPTO_FIELD_SIZE"),
+    ("secure_ecdsa_p384", oca_constants.OFF_PUBLIC_KEY_ENCODING_CLASSIC,
+     oca_constants.OcaClassicPublicKeyEncoding.ASN1_DER.value, "CRYPTO_FIELD_SIZE"),
 ], ids=["rsa-key-unset", "rsa-key-integrator", "ecdsa-signature-reserved",
-        "ecdsa-key-der"])
+        "ecdsa-key-der", "ecdsa-p384-key-der"])
 def test_cli_refuses_a_classical_encoding_its_primitive_does_not_define(
         tmp_path, fixture, offset, value, refused_with):
     """An encoding outside the ones the primitive defines is refused by the
@@ -3113,6 +3224,8 @@ _SIGNATURE_FIELDS = [
      oca_constants.SIGNATURE_CLASSIC_SIZE),
     ("secure_ecdsa", oca_constants.OFF_SIGNATURE_CLASSIC, 64,
      oca_constants.SIGNATURE_CLASSIC_SIZE),
+    ("secure_ecdsa_p384", oca_constants.OFF_SIGNATURE_CLASSIC, 96,
+     oca_constants.SIGNATURE_CLASSIC_SIZE),
     ("pqc_hybrid_rsa", oca_constants.OFF_PQC_SIGNATURE_CLASSIC, 384,
      oca_constants.SIGNATURE_CLASSIC_SIZE),
     ("pqc_secure_mldsa", oca_constants.OFF_SIGNATURE_PQC,
@@ -3124,6 +3237,8 @@ _PUBLIC_KEY_FIELDS = [
     ("secure_rsa_der", oca_constants.OFF_PUBLIC_KEY_CLASSIC, 398,
      oca_constants.PUBLIC_KEY_CLASSIC_SIZE),
     ("secure_ecdsa", oca_constants.OFF_PUBLIC_KEY_CLASSIC, 65,
+     oca_constants.PUBLIC_KEY_CLASSIC_SIZE),
+    ("secure_ecdsa_p384", oca_constants.OFF_PUBLIC_KEY_CLASSIC, 97,
      oca_constants.PUBLIC_KEY_CLASSIC_SIZE),
     ("pqc_secure_mldsa", oca_constants.OFF_PUBLIC_KEY_PQC,
      oca_constants.ML_DSA_87_PUBLIC_KEY_BYTES, oca_constants.LEN_PUBLIC_KEY_PQC),
@@ -3336,6 +3451,7 @@ def test_an_openssl_below_the_minimum_is_a_reason_naming_both_versions(monkeypat
 _ML_DSA_87_DISABLED = hex(1 << 26)
 _RSA_3072_DISABLED = hex(1 << 0)
 _P256_DISABLED = hex(1 << 2)
+_P384_DISABLED = hex(1 << 3)
 _PQC_GROUP_DISABLED = hex(0xAC << 32)
 _CLASSICAL_GROUP_DISABLED = hex(0xCA << 8)
 _ROOT_DEMANDS_CLASSICAL = "0x1"
@@ -3357,6 +3473,10 @@ def _run_with_posture(fixture: str, *, revoke: str = "0x0", cohort: str = "0x0",
     ("secure_ecdsa", _RSA_3072_DISABLED, False),
     ("secure_ecdsa", _P256_DISABLED, True),
     ("pqc_hybrid_ecdsa", _P256_DISABLED, True),
+    ("secure_ecdsa", _P384_DISABLED, False),
+    ("secure_ecdsa_p384", _P384_DISABLED, True),
+    ("secure_ecdsa_p384", _P256_DISABLED, False),
+    ("pqc_hybrid_ecdsa_p384", _P384_DISABLED, True),
     ("pqc_secure_mldsa", _PQC_GROUP_DISABLED, True),
     ("pqc_secure_rsa", _PQC_GROUP_DISABLED, False),
     ("pqc_secure_rsa", _CLASSICAL_GROUP_DISABLED, True),

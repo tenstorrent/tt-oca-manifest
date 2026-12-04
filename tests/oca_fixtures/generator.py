@@ -70,6 +70,7 @@ SHORT_NAMES = {
     "sha2_256": "hash.sha2_256",
     "rsa": "signature_classic.rsa_3072_pkcs1v15_sha256",
     "ecdsa": "signature_classic.ecdsa_p256_sha256",
+    "ecdsa_p384": "signature_classic.ecdsa_p384_sha384",
     "ml_dsa_87": "signature_pqc.ml_dsa_87",
     "der_rsa": "der.rsa_public_key",
     "der_ecdsa": "der.ecdsa_signature",
@@ -81,9 +82,10 @@ SHORT_NAMES = {
 
 # Verifies nothing: every signature algorithm, DER encoding and payload
 # encryption setting off, as the declaration requires.
-NO_SECURE_BOOT = {"rsa": "false", "ecdsa": "false", "ml_dsa_87": "false",
-                  "der_rsa": "false", "der_ecdsa": "false", "aes_128": "false",
-                  "aes_256": "false", "kdf": "false", "preshared": "false"}
+NO_SECURE_BOOT = {"rsa": "false", "ecdsa": "false", "ecdsa_p384": "false",
+                  "ml_dsa_87": "false", "der_rsa": "false", "der_ecdsa": "false",
+                  "aes_128": "false", "aes_256": "false", "kdf": "false",
+                  "preshared": "false"}
 
 # Between them, these turn off each variant, each signature algorithm, each DER
 # encoding while its algorithm stays on, each cipher, payload encryption as a
@@ -96,15 +98,20 @@ UNIT_TEST_CONFIGURATIONS = [
                  id="small-toc-no-recheck"),
     pytest.param({"oca_pqc": "false", "ml_dsa_87": "false"}, (), id="classic-only"),
     pytest.param({"oca_classic": "false"}, (), id="pqc-only"),
-    pytest.param({"ecdsa": "false", "der_ecdsa": "false", "ml_dsa_87": "false",
-                  "der_rsa": "false", "aes_128": "false"}, (),
+    pytest.param({"ecdsa": "false", "ecdsa_p384": "false", "der_ecdsa": "false",
+                  "ml_dsa_87": "false", "der_rsa": "false", "aes_128": "false"}, (),
                  id="rsa-raw-keys-aes-256"),
-    pytest.param({"rsa": "false", "der_rsa": "false", "der_ecdsa": "false",
-                  "aes_128": "false", "aes_256": "false", "kdf": "false",
-                  "preshared": "false"}, (),
-                 id="ecdsa-raw-signatures-ml-dsa-no-encryption"),
+    pytest.param({"rsa": "false", "ecdsa_p384": "false", "der_rsa": "false",
+                  "der_ecdsa": "false", "aes_128": "false", "aes_256": "false",
+                  "kdf": "false", "preshared": "false"}, (),
+                 id="ecdsa-p256-raw-signatures-ml-dsa-no-encryption"),
     pytest.param({"rsa": "false", "ecdsa": "false", "der_rsa": "false",
-                  "der_ecdsa": "false", "aes_256": "false"}, (),
+                  "ml_dsa_87": "false"},
+                 ("test_ecdsa_p384_crypto_field_sizes_are_accepted",
+                  "test_ecdsa_p384_inconsistent_crypto_field_sizes_are_rejected"),
+                 id="ecdsa-p384-der-signatures"),
+    pytest.param({"rsa": "false", "ecdsa": "false", "ecdsa_p384": "false",
+                  "der_rsa": "false", "der_ecdsa": "false", "aes_256": "false"}, (),
                  id="ml-dsa-aes-128"),
     pytest.param({**NO_SECURE_BOOT, "secure_boot_disabled": "true"}, (),
                  id="hash-only"),
