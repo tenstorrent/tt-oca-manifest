@@ -332,6 +332,26 @@ def test_every_supported_signature_type_names_its_authorities():
         assert authorities and set(authorities) <= {"local", "aws", "hsm"}
 
 
+def test_every_supported_signature_type_has_a_scheme():
+    """Each supported type states what it signs with. A type names its KMS
+    algorithm exactly when it signs through `aws`, and an ECDSA type's coordinate
+    width is its curve's."""
+    assert set(SIGNATURE_SCHEMES) == set(SIGNING_AUTHORITIES_BY_TYPE)
+    for signature_type, scheme in SIGNATURE_SCHEMES.items():
+        signs_through_aws = "aws" in SIGNING_AUTHORITIES_BY_TYPE[signature_type]
+        assert (scheme.kms_algorithm is not None) == signs_through_aws
+        if scheme.curve is None:
+            assert scheme.coordinate_bytes == 0
+            assert ecdsa_scheme(signature_type) is None
+        else:
+            assert scheme.coordinate_bytes == (scheme.curve().key_size + 7) // 8
+            assert ecdsa_scheme(signature_type) is scheme
+
+
+def test_a_type_with_no_scheme_is_not_ecdsa():
+    assert ecdsa_scheme(ManifestSignatureType.NO_SIGNATURE.value) is None
+
+
 def test_ml_dsa_87_has_no_message_digest():
     """Pure ML-DSA hashes inside the signature scheme; a digest computed here
     would be a pre-hash the format does not use."""

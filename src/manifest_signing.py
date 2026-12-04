@@ -5,6 +5,7 @@
 import logging
 import os
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import ec, mldsa, rsa, padding, utils
@@ -25,6 +26,38 @@ SIGNING_AUTHORITIES_BY_TYPE = {
 
 # The signature types a secure-boot signing key may be built for.
 SUPPORTED_SIGNATURE_TYPES = tuple(SIGNING_AUTHORITIES_BY_TYPE)
+
+
+@dataclass(frozen=True)
+class SignatureScheme:
+    """Configure signature parameters and available authorities beyond local"""
+
+    # The digest the scheme signs. None when the scheme hashes the message
+    # itself, as pure ML-DSA does.
+    hash_algorithm: type | None
+    # The name AWS KMS gives the scheme. None for a type that does not sign
+    # through `aws`.
+    kms_algorithm: str | None = None
+    # ECDSA only: the curve, and the width of one coordinate of a point on it,
+    # which is also the width of r and of s.
+    curve: type | None = None
+    coordinate_bytes: int = 0
+
+
+SIGNATURE_SCHEMES = {
+    ManifestSignatureType.RSA_3072.value: SignatureScheme(
+        hash_algorithm=hashes.SHA256, kms_algorithm='RSASSA_PKCS1_V1_5_SHA_256'),
+    ManifestSignatureType.ECC_P_256.value: SignatureScheme(
+        hash_algorithm=hashes.SHA256, kms_algorithm='ECDSA_SHA_256',
+        curve=ec.SECP256R1, coordinate_bytes=EC_256_KEY_SZ_BYTES),
+    ManifestSignatureType.ML_DSA_87.value: SignatureScheme(hash_algorithm=None),
+}
+
+
+def ecdsa_scheme(signature_type):
+    """The scheme of an ECDSA signature type, or None for any other type."""
+    scheme = SIGNATURE_SCHEMES.get(signature_type)
+    return scheme if scheme is not None and scheme.curve is not None else None
 
 class SigningError(Exception):
     """A signing or verification operation failed."""
@@ -57,12 +90,13 @@ class SigningKey(ABC):
         self.signature = None
         self.signature_bytes = b''
         self.signature_verified = False
-        # RSA and ECDSA sign a SHA-256 digest of the message. ML-DSA-87 is pure
-        # FIPS 204: it hashes the message inside the scheme, so it has none.
+        # RSA and ECDSA sign a digest of the message, which the type's scheme
+        # names. ML-DSA-87 is pure FIPS 204: it hashes the message inside the
+        # scheme, so it has none.
         self.hash_func = hashes.SHA256
         # Length bounds on public_key_bytes and signature_bytes for the configured
-        # signature type. RSA-3072 and ECDSA P-256 are bounded above by the
-        # 384-byte field; ML-DSA-87's FIPS 204 lengths are exact.
+        # signature type. RSA-3072 and ECDSA are bounded above by the 384-byte
+        # field; ML-DSA-87's FIPS 204 lengths are exact.
         self.min_pub_key_size = 0
         self.min_signature_size = 0
         self.max_pub_key_size = PUBLIC_KEY_FIELD_SIZE
@@ -70,14 +104,16 @@ class SigningKey(ABC):
         self.secure_boot = secure_boot
         self.no_signature = False  # support generation of manifests with broken/bad signature related values for testing
         if self.secure_boot == 1:
+            scheme = SIGNATURE_SCHEMES.get(self.signature_type)
+            if scheme is not None:
+                self.hash_func = scheme.hash_algorithm
             if self.signature_type == ManifestSignatureType.RSA_3072.value:
                 self.min_pub_key_size = RSA_3072_KEY_SZ_BYTES
                 self.min_signature_size = RSA_3072_KEY_SZ_BYTES
-            elif self.signature_type == ManifestSignatureType.ECC_P_256.value:
-                self.min_pub_key_size = EC_256_KEY_SZ_BYTES*2
-                self.min_signature_size = EC_256_KEY_SZ_BYTES*2
+            elif ecdsa_scheme(self.signature_type) is not None:
+                self.min_pub_key_size = scheme.coordinate_bytes*2
+                self.min_signature_size = scheme.coordinate_bytes*2
             elif self.signature_type == ManifestSignatureType.ML_DSA_87.value:
-                self.hash_func = None
                 self.min_pub_key_size = self.max_pub_key_size = ML_DSA_87_PUBLIC_KEY_SZ_BYTES
                 self.min_signature_size = self.max_signature_size = ML_DSA_87_SIGNATURE_SZ_BYTES
             else:
@@ -139,14 +175,15 @@ class SigningKey(ABC):
         it: RSA zero-padded to the field width, ECDSA decoded from DER to a
         fixed-width r || s, ML-DSA-87 as the FIPS 204 encoding it already is."""
         self.signature = signature_value
+        ecdsa = ecdsa_scheme(self.signature_type)
         if self.signature_type == ManifestSignatureType.RSA_3072.value:
             # Pad out the provided signature value to the maximum size of 384 bytes for insertion into manifests)
             self.signature_bytes = self.signature.rjust(SIGNATURE_FIELD_SIZE, b'\x00')
-        elif self.signature_type == ManifestSignatureType.ECC_P_256.value:
+        elif ecdsa is not None:
             # Manifests carry r||s fixed-width; the library returns RFC 3279 DER.
             r, s = utils.decode_dss_signature(self.signature)
-            r_bytes = r.to_bytes(EC_256_KEY_SZ_BYTES, byteorder='big')
-            s_bytes = s.to_bytes(EC_256_KEY_SZ_BYTES, byteorder='big')
+            r_bytes = r.to_bytes(ecdsa.coordinate_bytes, byteorder='big')
+            s_bytes = s.to_bytes(ecdsa.coordinate_bytes, byteorder='big')
             self.signature_bytes = r_bytes + s_bytes
         elif self.signature_type == ManifestSignatureType.ML_DSA_87.value:
             self.signature_bytes = self.signature
@@ -233,12 +270,12 @@ class LocalKey(SigningKey):
         # development keys, so this is where they get caught.
         reject_committed_test_key(self.public_key, manifest)
 
+        ecdsa = ecdsa_scheme(self.signature_type)
         if self.signature_type == ManifestSignatureType.RSA_3072.value:
             check_rsa_private_key(self.private_key)
             self.public_key_bytes = get_rsa_public_key_bytes(self.private_key)
-        elif self.signature_type == ManifestSignatureType.ECC_P_256.value:
-            check_ec_private_key(self.private_key)
-            self.public_key_bytes = get_ec_public_key_bytes(self.private_key)
+        elif ecdsa is not None:
+            self.public_key_bytes = get_ec_public_key_bytes(self.private_key, ecdsa)
         elif self.signature_type == ManifestSignatureType.ML_DSA_87.value:
             check_ml_dsa_87_private_key(self.private_key)
             self.public_key_bytes = self.public_key.public_bytes_raw()
@@ -248,7 +285,7 @@ class LocalKey(SigningKey):
     def sign_data(self, data):
         """Sign `data` with the loaded private key using the configured primitive."""
         logger.debug(f'sig generation for data len {len(data)} with key {self.name}')
-        if self.signature_type == ManifestSignatureType.ECC_P_256.value and\
+        if ecdsa_scheme(self.signature_type) is not None and\
             isinstance(self.private_key, ec.EllipticCurvePrivateKey):
             ecdsa_signature = self.private_key.sign(
                 data,
@@ -282,7 +319,7 @@ class LocalKey(SigningKey):
     def verify_signature(self, data):
         """Verify the stored signature against `data` with the matching public key."""
         logger.debug(f'sig verification for data len {len(data)} with key {self.name}')
-        if self.signature_type == ManifestSignatureType.ECC_P_256.value and\
+        if ecdsa_scheme(self.signature_type) is not None and\
             isinstance(self.public_key, ec.EllipticCurvePublicKey):
             # ECDSA signature
             self.public_key.verify(
@@ -370,20 +407,14 @@ class AWSKey(SigningKey):
             raise SigningError(f'unable to read public key for {self.name}({self.keyID}) - check credentials or key permission: {e}')
 
         self.public_key = serialization.load_der_public_key(response['PublicKey'], backend=default_backend)
+        ecdsa = ecdsa_scheme(self.signature_type)
         if self.signature_type == ManifestSignatureType.RSA_3072.value:
             check_rsa_public_key(self.public_key)
             rsa_modulus = self.public_key.public_numbers().n
             self.public_key_bytes = int_to_bytes_be(rsa_modulus, RSA_3072_KEY_SZ_BYTES)
-        elif self.signature_type == ManifestSignatureType.ECC_P_256.value:
-            check_ec_public_key(self.public_key)
-            ec_x = self.public_key.public_numbers().x
-            ec_y = self.public_key.public_numbers().y
-            ec_x_bytes = int_to_bytes_be(ec_x, EC_256_KEY_SZ_BYTES)
-            ec_y_bytes = int_to_bytes_be(ec_y, EC_256_KEY_SZ_BYTES)
-            logger.debug(f"ECDSA Public Key:\n\
-                X: {ec_x}\n{ec_x_bytes.hex()} {len(ec_x_bytes)} bytes\n\
-                Y: {ec_y}\n{ec_y_bytes.hex()} {len(ec_y_bytes)} bytes")
-            self.public_key_bytes =  ec_x_bytes + ec_y_bytes
+        elif ecdsa is not None:
+            check_ec_public_key(self.public_key, ecdsa.curve)
+            self.public_key_bytes = ec_point_bytes(self.public_key, ecdsa.coordinate_bytes)
 
         self.validate_public_key_size()
         self.get_signing_algorithm()
@@ -391,13 +422,10 @@ class AWSKey(SigningKey):
 
     def get_signing_algorithm(self):
         ''' Set the AWS KMS specific names for each signing primitive'''
-        if self.signature_type == ManifestSignatureType.ECC_P_256.value:
-            self.signing_algorithm = 'ECDSA_SHA_256'
-            return
-        if self.signature_type == ManifestSignatureType.RSA_3072.value:
-            self.signing_algorithm = 'RSASSA_PKCS1_V1_5_SHA_256'
-            return
-        raise ValueError(f"Unsupported signing type {self.signature_type} for AWS KMS signing")
+        scheme = SIGNATURE_SCHEMES.get(self.signature_type)
+        if scheme is None or scheme.kms_algorithm is None:
+            raise ValueError(f"Unsupported signing type {self.signature_type} for AWS KMS signing")
+        self.signing_algorithm = scheme.kms_algorithm
 
 
     def sign_data(self, data):
@@ -560,15 +588,19 @@ def check_ec_public_key(key, expected_curve=ec.SECP256R1):
     check(isinstance(key, ec.EllipticCurvePublicKey), f"Key {key.__class__} is not an EC public key")
     check(isinstance(key.curve, expected_curve), f"EC key {key.curve} is not using the {expected_curve.name}")
 
-def get_ec_public_key_bytes(ec_private_key):
-    """Return the manifest encoding of an EC public key: X || Y, each big-endian
-    and padded to the curve's field width."""
-    check_ec_private_key(ec_private_key)
-    ec_public_key = ec_private_key.public_key()
+def get_ec_public_key_bytes(ec_private_key, scheme):
+    """Return the public half of an EC private key as ec_point_bytes() encodes
+    it, after checking the key is on the curve of `scheme`, its ECDSA scheme."""
+    check_ec_private_key(ec_private_key, scheme.curve)
+    return ec_point_bytes(ec_private_key.public_key(), scheme.coordinate_bytes)
+
+def ec_point_bytes(ec_public_key, coordinate_bytes):
+    """Return an EC public key as X || Y, each big-endian and padded to
+    `coordinate_bytes`, the curve's field width."""
     ec_x = ec_public_key.public_numbers().x
     ec_y = ec_public_key.public_numbers().y
-    ec_x_bytes = int_to_bytes_be(ec_x, EC_256_KEY_SZ_BYTES)
-    ec_y_bytes = int_to_bytes_be(ec_y, EC_256_KEY_SZ_BYTES)
+    ec_x_bytes = int_to_bytes_be(ec_x, coordinate_bytes)
+    ec_y_bytes = int_to_bytes_be(ec_y, coordinate_bytes)
     logger.debug(f"ECDSA Public Key:\n\
           X: {ec_x}\n{ec_x_bytes.hex()} {len(ec_x_bytes)} bytes\n\
           Y: {ec_y}\n{ec_y_bytes.hex()} {len(ec_y_bytes)} bytes")

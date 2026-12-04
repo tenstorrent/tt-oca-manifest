@@ -23,6 +23,7 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
 
+from tt_boot_manifest import manifest_signing
 from tt_boot_manifest.oca import constants as oca_consts
 from tt_boot_manifest.oca.entry import pack_oca_bundle
 from tt_boot_manifest.oca.validators import OcaConfigError
@@ -562,6 +563,22 @@ def test_raw_signature_encoding_verifies(tmp_path, sig_type_oca, key_file, expec
         "<H", manifest, oca_consts.OFF_SIGNATURE_SIZE_CLASSIC)[0] == expected_len
     assert len(signature_bytes(manifest)) == expected_len
     verify_classic_signature(manifest, signed_region)
+
+
+def test_ecdsa_raw_lengths_follow_the_signing_scheme():
+    """The format's raw ECDSA lengths and the signing layer's coordinate width
+    are stated in two tables. A raw signature is two coordinates and a raw key
+    is a prefix byte and two, so the tables must agree for every ECDSA type."""
+    ecdsa_types = {
+        oca_type: manifest_signing.ecdsa_scheme(signing_type)
+        for oca_type, signing_type in oca_consts.CLASSIC_SIGNING_TYPES.items()
+        if manifest_signing.ecdsa_scheme(signing_type) is not None}
+    assert ecdsa_types, "no ECDSA type is supported, so this test holds nothing"
+    assert set(ecdsa_types) == set(oca_consts.CLASSIC_DER_SIGNATURE_TYPES)
+    for oca_type, scheme in ecdsa_types.items():
+        width = scheme.coordinate_bytes
+        assert oca_consts.CLASSIC_RAW_SIGNATURE_LENGTHS[oca_type] == 2 * width
+        assert oca_consts.CLASSIC_RAW_PUBLIC_KEY_LENGTHS[oca_type] == 1 + 2 * width
 
 
 # ---------------------------------------------------------------------------

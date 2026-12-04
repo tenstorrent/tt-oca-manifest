@@ -53,7 +53,6 @@ ENCODING_RAW = oca_consts.OcaClassicPublicKeyEncoding.RAW_BYTES.value       # 0x
 
 _RSA_3072_MODULUS_BYTES = oca_consts.RSA_3072_MODULUS_BYTES
 _RSA_PUBLIC_EXPONENT_BYTES = oca_consts.RSA_PUBLIC_EXPONENT_BYTES
-_EC_P256_COORD_BYTES = oca_consts.EC_P256_COORD_BYTES
 
 # An encoded value plus the byte count that its `*_size_classic` field carries.
 # The count is returned rather than recomputed by the caller so that exactly one
@@ -354,11 +353,15 @@ def _signature_raw(signing_key, der_or_rsa_bytes: bytes) -> bytes:
     As with public keys, "raw" is the algorithm's own byte order — big-endian.
 
       * RSA-3072: the 384-byte big-endian signature integer, used as produced.
-      * ECDSA P-256: 32-byte r || 32-byte s, each big-endian (64 bytes total).
-        The library outputs DER, so decode and re-emit.
+      * ECDSA: r || s, each big-endian and as wide as one coordinate of the
+        signing type's curve (64 bytes total for P-256). The library outputs
+        DER, so decode and re-emit.
+
+    The width comes from the key's signing type, not from the class of the key
+    it holds: every ECDSA curve shares one key class.
     """
-    pk = signing_key.public_key
-    if isinstance(pk, rsa.RSAPublicKey):
+    signing_type = signing_key.signature_type
+    if signing_type == ManifestSignatureType.RSA_3072.value:
         if len(der_or_rsa_bytes) != _RSA_3072_MODULUS_BYTES:
             raise OcaConfigError(
                 f"unexpected RSA signature length {len(der_or_rsa_bytes)}; "
@@ -366,12 +369,13 @@ def _signature_raw(signing_key, der_or_rsa_bytes: bytes) -> bytes:
                 field_name="signature_type",
             )
         return der_or_rsa_bytes
-    if isinstance(pk, ec.EllipticCurvePublicKey):
+    ecdsa = manifest_signing.ecdsa_scheme(signing_type)
+    if ecdsa is not None:
         r, s = ec_utils.decode_dss_signature(der_or_rsa_bytes)
-        return (r.to_bytes(_EC_P256_COORD_BYTES, "big")
-                + s.to_bytes(_EC_P256_COORD_BYTES, "big"))
+        return (r.to_bytes(ecdsa.coordinate_bytes, "big")
+                + s.to_bytes(ecdsa.coordinate_bytes, "big"))
     raise OcaConfigError(
-        f"raw encoding not supported for signature type {type(pk).__name__}",
+        f"raw encoding not supported for signing type {signing_type}",
         field_name="signature_encoding",
     )
 
