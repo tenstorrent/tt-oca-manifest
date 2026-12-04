@@ -29,7 +29,8 @@ _PYTEST_WITHOUT_BOTO3 = """
 """
 
 # Every variable an aws-marked test checks before skipping for missing key ids.
-AWS_KEY_ID_ENV_VARS = ("AWS_KMS_TEST_ECC_0", "AWS_KMS_TEST_RSA_0", "AWS_KMS_TEST_KEY_ID")
+AWS_KEY_ID_ENV_VARS = ("AWS_KMS_TEST_ECC_0", "AWS_KMS_TEST_RSA_0", "AWS_KMS_TEST_ECC_P384_0",
+                       "AWS_KMS_TEST_KEY_ID")
 
 
 def _run_pytest_without_boto3(args, env=None):

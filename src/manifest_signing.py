@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 SIGNING_AUTHORITIES_BY_TYPE = {
     ManifestSignatureType.RSA_3072.value: ("local", "aws"),
     ManifestSignatureType.ECC_P_256.value: ("local", "aws"),
-    ManifestSignatureType.ECC_P_384.value: ("local",),
+    ManifestSignatureType.ECC_P_384.value: ("local", "aws"),
     ManifestSignatureType.ML_DSA_87.value: ("local",),
 }
 
@@ -52,7 +52,7 @@ SIGNATURE_SCHEMES = {
         hash_algorithm=hashes.SHA256, kms_algorithm='ECDSA_SHA_256',
         curve=ec.SECP256R1, coordinate_bytes=EC_256_KEY_SZ_BYTES),
     ManifestSignatureType.ECC_P_384.value: SignatureScheme(
-        hash_algorithm=hashes.SHA384,
+        hash_algorithm=hashes.SHA384, kms_algorithm='ECDSA_SHA_384',
         curve=ec.SECP384R1, coordinate_bytes=EC_384_KEY_SZ_BYTES),
     ManifestSignatureType.ML_DSA_87.value: SignatureScheme(hash_algorithm=None),
 }

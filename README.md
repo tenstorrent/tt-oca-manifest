@@ -34,9 +34,9 @@ cryptography transition.
 
 Key features:
 - **Manifest-based packaging**: YAML config files define the bundle; `manifest_format` picks the variant
-- **Secure boot / signing**: RSA-3072 and ECDSA P-256 via local keys or AWS KMS, ECDSA P-384 via
-  local keys, and post-quantum signatures (ML-DSA-87 today) via local keys, alone or alongside a
-  classical signature (hybrid); HSM is reserved
+- **Secure boot / signing**: RSA-3072, ECDSA P-256 and ECDSA P-384 via local keys or AWS KMS, and post-quantum
+  signatures (ML-DSA-87 today) via local keys, alone or alongside a classical signature
+  (hybrid); HSM is reserved
 - **Payload encryption**: AES-256-CBC (default) or AES-128-CBC, keyed by a
   NIST SP 800-108r1 KDF over a 192-byte structured input block
 - **Usage constraints**: chiplet/package/system-ID, lifecycle, version-range, and demotion gating
@@ -288,7 +288,7 @@ PQC-only and hybrid signing.
 | Format selector | `oca-classic`, `oca-pqc`, `oca-combined` | — |
 | Signature algorithm | Classical class: RSA-3072 PKCS#1 v1.5 + SHA-256 (`0x01`), ECC P-256 + SHA-256 (`0x05`), ECC P-384 + SHA-384 (`0x06`), for both variants. PQC class (`oca-pqc`): ML-DSA-87 (`signature_type_pqc: 0x33`). PQC-only and hybrid signing | RSA-PSS, RSA-4096, ECC P-521, Ed25519, Ed448; ML-DSA-44 / -65, FN-DSA, SLH-DSA; KEM (ML-KEM) |
 | Hash algorithm | SHA-256 (`0x01`) | All others (`manifest_hash_type` / `payload_hash_type` ≠ `0x01`) |
-| Signing authority | `local`, `aws` for RSA-3072 and ECC P-256; `local` for ECC P-384 and ML-DSA-87 | `hsm`; `aws` for ECC P-384 and ML-DSA-87 |
+| Signing authority | `local`, `aws` for the classical class; `local` for ML-DSA-87 | `hsm`; `aws` for ML-DSA-87 |
 | Payload encryption | AES-256-CBC (`0x02`, the default) and AES-128-CBC (`0x01`), key derived from a pre-shared secret via SP 800-108r1 CTR-HMAC-SHA-256 over the 192-byte input block (`local` authority) | KEM-wrapped keys, any other cipher or KDF identifier, `aws` / `hsm` encryption authority |
 | Multi-image payload | Yes (`PTOC` TOC of 280-byte entries; images 8-byte aligned) | — |
 | ROOT-key revocation & anti-rollback | Classic `public_key_classic_revoke`, `manifest_security_version` (128 posture flags), and `manifest_security_control` update controls — the validator enforces revoke-before-key-use, bit-superset anti-rollback, and a post-verify device-state commit, per signature class, and `public_key_pqc_revoke` on a PQC manifest | — |
