@@ -34,6 +34,7 @@ from oca_fixtures import (
     RSA_EXPONENT_KEYS,
     unsigned_config,
 )
+from oca_fixtures import fake_kms
 from oca_fixtures.manifest_reader import (
     classic_signature_valid,
     load_public_key,
@@ -655,6 +656,37 @@ def test_ecdsa_raw_lengths_follow_the_signing_scheme():
         width = scheme.coordinate_bytes
         assert oca_consts.CLASSIC_RAW_SIGNATURE_LENGTHS[oca_type] == 2 * width
         assert oca_consts.CLASSIC_RAW_PUBLIC_KEY_LENGTHS[oca_type] == 1 + 2 * width
+
+
+# ---------------------------------------------------------------------------
+# The aws authority, against a stand-in for KMS that holds the key.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sig_type_oca,key_file", [
+    (0x05, ECC_P256_KEY_PATH),
+    (0x06, ECC_P384_KEY_PATH),
+])
+def test_an_ecdsa_bundle_signed_through_the_aws_authority_verifies(
+        tmp_path, monkeypatch, sig_type_oca, key_file):
+    """The packer's whole path through `signing_authority: aws`: one sign
+    request, and a manifest whose key and signature verify independently and
+    fail once a signed byte changes."""
+    with open(key_file, "rb") as fh:
+        kms = fake_kms.install(
+            monkeypatch, serialization.load_pem_private_key(fh.read(), password=None))
+    cfg = _secure_config(tmp_path, sig_type_oca, key_file=None)
+    del cfg["signing_key_file"]
+    cfg["signing_authority"] = "aws"
+    cfg["signing_key_id"] = "stand-in-key-id"
+
+    manifest = bytearray(pack_oca_bundle(cfg)[: oca_consts.OCA_CLASSIC_BODY_SIZE])
+
+    assert len(kms.sign_requests) == 1
+    assert manifest[oca_consts.OFF_SIGNATURE_TYPE_CLASSIC] == sig_type_oca
+    assert classic_signature_valid(bytes(manifest))
+    manifest[oca_consts.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    assert not classic_signature_valid(bytes(manifest))
 
 
 # ---------------------------------------------------------------------------

@@ -361,9 +361,9 @@ names; `manifest_hash` and the payload hashes are SHA-256 whichever type signs. 
 pure FIPS 204 ML-DSA signed over the raw signed region with the empty context. We do not
 pre-hash and do not use HashML-DSA. A signer or verifier that computes the message
 representative μ itself produces or accepts the same signature, so that is an implementation
-choice, not a different construction. ECDSA P-384 and ML-DSA-87 sign through the `local`
-authority only; RSA-3072 and ECDSA P-256 sign through `local` or `aws`. The specification
-defines more values; the packer rejects them at config-load time.
+choice, not a different construction. ML-DSA-87 signs through the `local` authority only; the
+classical class signs through `local` or `aws`. The specification defines more values; the
+packer rejects them at config-load time.
 
 That set is what the packer signs and the validator library implements. It does not say what a
 consumer accepts. Each consumer accepts only the algorithms its build configuration enables,
