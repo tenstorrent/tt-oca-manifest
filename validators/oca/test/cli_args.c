@@ -265,7 +265,7 @@ void cli_print_help(void)
         "                              this SHA-256, held for select slot <slot>\n"
         "                              (default 0): raw RSA-3072 (modulus and\n"
         "                              exponent), PKCS#1 DER RSA-3072, or a raw\n"
-        "                              P-256 point\n"
+        "                              P-256 or P-384 point\n"
         "  --root-key-digest-pqc [<slot>:]HEX64\n"
         "                              the same for a raw PQC key\n"
         "  --revoked-root-keys HEX     report this 128-bit bitmap as the device's\n"

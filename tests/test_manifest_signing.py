@@ -9,14 +9,15 @@ import subprocess
 import sys
 import textwrap
 
-from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, ec, padding
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from tt_boot_manifest.utils import load_config, convert_to_int
 from tt_boot_manifest.manifest_signing import *
 from tt_boot_manifest.pack_images_constants import *
-from oca_fixtures import ML_DSA_87_KEY_PATH
+from oca_fixtures import ECC_P256_KEY_PATH, ECC_P384_KEY_PATH, ML_DSA_87_KEY_PATH
 
 # Repo root, so the -O subprocesses below resolve the installed package the same
 # way the test session does.
@@ -107,11 +108,12 @@ def test_check_ec_private_key_invalid():
         check_ec_private_key(rsa_key)
 
 def test_check_ec_private_key_wrong_curve():
-    # Test with wrong curve
+    # The check expects P-256 unless it is told another curve.
     wrong_curve_key = ec.generate_private_key(ec.SECP384R1())
 
     with pytest.raises(AssertionError):
         check_ec_private_key(wrong_curve_key)
+    check_ec_private_key(wrong_curve_key, ec.SECP384R1)
 
 ### Local Signing Tests #####
 
@@ -218,6 +220,147 @@ def test_digest_message():
     signing_key.digest_message(dummy_message_to_sign)
     assert len(signing_key.signature_digest) == 32  # SHA256 digest size
     assert signing_key.signature_digest != b''
+
+### ECDSA P-384 Local Signing Tests #####
+
+ECC_P_384 = ManifestSignatureType.ECC_P_384.value
+
+# RFC 6979 appendix A.2.6: the P-384 key, and its signature over "sample" with
+# SHA-384.
+RFC_6979_P384_PRIVATE_KEY = int(
+    "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA"
+    "9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5", 16)
+RFC_6979_P384_PUBLIC_KEY = bytes.fromhex(
+    "EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E"
+    "06AAE5286B300C64DEF8F0EA9055866064A254515480BC13"
+    "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9"
+    "F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720")
+RFC_6979_P384_SHA384_SAMPLE_SIGNATURE = bytes.fromhex(
+    "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA7"
+    "3D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46"
+    "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526"
+    "203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8")
+
+
+def _ecdsa_manifest(signature_type, key_file) -> dict:
+    """A signing config for an ECDSA key.
+
+    The BL2 identifier sidesteps the BL1-must-use-RSA rule, which is not what
+    these tests are about."""
+    manifest = load_default_config()['primary']['manifest']
+    manifest.update({
+        'manifest_identifier': 0x324c4254,
+        'signature_type': signature_type,
+        'signing_key_name': 'ecdsa_test_key',
+        'signing_key_file': str(key_file),
+    })
+    return manifest
+
+
+def _ecdsa_signature_valid(public_key, signature: bytes, message: bytes, digest) -> bool:
+    """Whether `signature`, as r || s, is a valid ECDSA signature over `message`
+    hashed with `digest`, checked independently of the signing layer."""
+    half = len(signature) // 2
+    der = encode_dss_signature(int.from_bytes(signature[:half], 'big'),
+                               int.from_bytes(signature[half:], 'big'))
+    try:
+        public_key.verify(der, message, ec.ECDSA(digest()))
+    except InvalidSignature:
+        return False
+    return True
+
+
+def test_prepare_signing_key_local_ecc_p384():
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+    assert isinstance(signing_key, LocalKey)
+    assert signing_key.signature_type == ECC_P_384
+    assert isinstance(signing_key.public_key.curve, ec.SECP384R1)
+    numbers = signing_key.public_key.public_numbers()
+    assert signing_key.public_key_bytes == \
+        numbers.x.to_bytes(48, 'big') + numbers.y.to_bytes(48, 'big')
+
+
+def test_generate_verified_signature_local_ecc_p384():
+    """The signature is r || s, 48 bytes each, over a SHA-384 digest of the
+    message, and checks out independently of the layer that produced it."""
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+    signature = signing_key.generate_verified_signature(dummy_message_to_sign)
+
+    assert len(signature) == 96
+    assert _ecdsa_signature_valid(signing_key.public_key, signature,
+                                  dummy_message_to_sign, hashes.SHA384)
+
+
+def test_ecc_p384_signature_rejects_anything_else():
+    """The same check fails for a tampered message, another key, and SHA-256 in
+    place of SHA-384, so the positive test above is pinned to the digest the
+    format names for this type."""
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+    signature = signing_key.generate_verified_signature(dummy_message_to_sign)
+    public_key = signing_key.public_key
+
+    tampered = bytearray(dummy_message_to_sign)
+    tampered[0] ^= 0x01
+    other_key = ec.generate_private_key(ec.SECP384R1()).public_key()
+
+    assert not _ecdsa_signature_valid(public_key, signature, bytes(tampered), hashes.SHA384)
+    assert not _ecdsa_signature_valid(other_key, signature, dummy_message_to_sign,
+                                      hashes.SHA384)
+    assert not _ecdsa_signature_valid(public_key, signature, dummy_message_to_sign,
+                                      hashes.SHA256)
+
+
+def test_ecc_p384_matches_the_rfc_6979_vector(tmp_path):
+    """Signing the RFC's message with the RFC's key gives the RFC's r and s.
+    That holds the curve, the digest and the deterministic nonce to the
+    standard without a round trip through this code's own verifier."""
+    key = ec.derive_private_key(RFC_6979_P384_PRIVATE_KEY, ec.SECP384R1())
+    key_file = tmp_path / "rfc_6979_p384.pem"
+    key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                           serialization.PrivateFormat.TraditionalOpenSSL,
+                                           serialization.NoEncryption()))
+
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, key_file), 1)
+
+    assert signing_key.public_key_bytes == RFC_6979_P384_PUBLIC_KEY
+    assert signing_key.generate_verified_signature(b"sample") == \
+        RFC_6979_P384_SHA384_SAMPLE_SIGNATURE
+
+
+def test_ecc_p384_signs_the_same_message_the_same_way():
+    """Two keys built separately give one signature, so a P-384 manifest is
+    reproducible."""
+    signatures = {
+        bytes(prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+              .generate_verified_signature(dummy_message_to_sign))
+        for _ in range(2)}
+    assert len(signatures) == 1
+
+
+@pytest.mark.parametrize("signature_type,key_file,expected_curve", [
+    (ManifestSignatureType.ECC_P_256.value, ECC_P384_KEY_PATH, "secp256r1"),
+    (ManifestSignatureType.ECC_P_384.value, ECC_P256_KEY_PATH, "secp384r1"),
+])
+def test_an_ecdsa_type_refuses_a_key_on_another_curve(signature_type, key_file,
+                                                      expected_curve):
+    with pytest.raises(AssertionError, match=f"is not using the {expected_curve}"):
+        prepare_signing_key(_ecdsa_manifest(signature_type, key_file), 1)
+
+
+@pytest.mark.parametrize("key_file", [
+    '$ROOT/tests/signing_keys/rsa_private_key.f4.pem', ML_DSA_87_KEY_PATH])
+def test_ecc_p384_type_refuses_another_algorithms_key(key_file):
+    with pytest.raises(AssertionError, match="not an EC private key"):
+        prepare_signing_key(_ecdsa_manifest(ECC_P_384, key_file), 1)
+
+
+def test_ecc_p384_refuses_the_reserved_hsm_authority():
+    manifest = _ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH)
+    manifest['signing_authority'] = 'hsm'
+    with pytest.raises(SigningError,
+                       match="ECC_P_384 cannot be produced through the 'hsm'"):
+        prepare_signing_key(manifest, 1)
+
 
 ### ML-DSA-87 Local Signing Tests #####
 

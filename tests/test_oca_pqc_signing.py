@@ -20,7 +20,8 @@ from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import mldsa
 
-from oca_fixtures import ECC_P256_KEY_PATH, ML_DSA_87_KEY_PATH, RSA_3072_KEY_PATH
+from oca_fixtures import (ECC_P256_KEY_PATH, ECC_P384_KEY_PATH, ML_DSA_87_KEY_PATH,
+                          RSA_3072_KEY_PATH)
 from oca_fixtures import manifest_reader
 from tt_boot_manifest import manifest_signing
 from tt_boot_manifest.key_hygiene import ALLOW_CONFIG_FIELD, ALLOW_ENV_VAR, KeyHygieneError
@@ -36,6 +37,7 @@ from tt_boot_manifest.pack_images_constants import ManifestSignatureType
 ML_DSA_87 = oca_consts.OcaPqcSignatureType.ML_DSA_87.value
 RSA_3072 = oca_consts.OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value
 ECDSA_P256 = oca_consts.OcaClassicSignatureType.ECDSA_P256_SHA256.value
+ECDSA_P384 = oca_consts.OcaClassicSignatureType.ECDSA_P384_SHA384.value
 
 CLASSIC_SIGNING_FIELDS = (
     "signature_type", "signing_authority", "signing_key_file", "signing_key_id",
@@ -160,6 +162,7 @@ def test_pqc_only_bundle_carries_an_ml_dsa_87_signature(tmp_path):
 @pytest.mark.parametrize("key_path,signature_type", [
     (RSA_3072_KEY_PATH, RSA_3072),
     (ECC_P256_KEY_PATH, ECDSA_P256),
+    (ECC_P384_KEY_PATH, ECDSA_P384),
 ])
 def test_hybrid_bundle_carries_both_signatures(tmp_path, key_path, signature_type):
     body = _body(pack_oca_bundle(_hybrid_config(tmp_path, key_path, signature_type)))

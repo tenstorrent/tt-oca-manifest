@@ -903,7 +903,7 @@ enum oca_encoding {
  * As with oca_encoding_t, the enumerator values are the on-disk byte values and
  * a manifest byte reaches oca_crypto_blob_t::primitive_type untranslated. The
  * numbering is the format's, which is why it is not contiguous. The classical
- * values (0x01, 0x05) and the PQC values (0x31+) come from two different
+ * values (0x01, 0x05, 0x06) and the PQC values (0x31+) come from two different
  * manifest fields with two different value spaces; the blob's key_algorithm
  * says which space a value is from, which matters because both spaces reserve
  * 0xF0+ for integrators.
@@ -916,6 +916,7 @@ enum oca_primitive_type {
     OCA_PRIMITIVE_NONE                     = 0x00,
     OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256 = 0x01,  /**< RSA-3072, PKCS#1 v1.5, SHA-256. */
     OCA_PRIMITIVE_ECDSA_P256_SHA256        = 0x05,  /**< ECDSA P-256, SHA-256. */
+    OCA_PRIMITIVE_ECDSA_P384_SHA384        = 0x06,  /**< ECDSA P-384, SHA-384. */
     OCA_PRIMITIVE_ML_DSA_44                = 0x31,  /**< FIPS 204 ML-DSA-44. */
     OCA_PRIMITIVE_ML_DSA_65                = 0x32,  /**< FIPS 204 ML-DSA-65. */
     OCA_PRIMITIVE_ML_DSA_87                = 0x33,  /**< FIPS 204 ML-DSA-87. */

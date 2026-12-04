@@ -34,9 +34,9 @@ cryptography transition.
 
 Key features:
 - **Manifest-based packaging**: YAML config files define the bundle; `manifest_format` picks the variant
-- **Secure boot / signing**: RSA-3072 and ECDSA P-256 via local keys or AWS KMS, and post-quantum
-  signatures (ML-DSA-87 today) via local keys, alone or alongside a classical signature
-  (hybrid); HSM is reserved
+- **Secure boot / signing**: RSA-3072 and ECDSA P-256 via local keys or AWS KMS, ECDSA P-384 via
+  local keys, and post-quantum signatures (ML-DSA-87 today) via local keys, alone or alongside a
+  classical signature (hybrid); HSM is reserved
 - **Payload encryption**: AES-256-CBC (default) or AES-128-CBC, keyed by a
   NIST SP 800-108r1 KDF over a 192-byte structured input block
 - **Usage constraints**: chiplet/package/system-ID, lifecycle, version-range, and demotion gating
@@ -223,7 +223,7 @@ signed region. `secure_boot_classic` and `secure_boot_pqc` choose which:
 
 | Signed with | Variant | `secure_boot_classic` | `secure_boot_pqc` | `secure_boot_control` |
 |---|---|---|---|---|
-| RSA-3072 or ECC P-256 | `oca-classic` or `oca-pqc` | 1 (the default) | 0 (the default) | `0x03` |
+| RSA-3072, ECC P-256 or ECC P-384 | `oca-classic` or `oca-pqc` | 1 (the default) | 0 (the default) | `0x03` |
 | Classical **and** PQC (hybrid) | `oca-pqc` | 1 | 1 | `0x07` |
 | PQC only | `oca-pqc` | 0 | 1 | `0x05` |
 
@@ -233,7 +233,7 @@ same on either variant:
 ```yaml
 manifest_format: oca-classic        # or oca-pqc
 secure_boot: 1
-signature_type: 0x01                # RSA-3072 PKCS#1 v1.5 / SHA-256; 0x05 for ECC P-256
+signature_type: 0x01                # RSA-3072 PKCS#1 v1.5 / SHA-256; 0x05 for ECC P-256, 0x06 for ECC P-384
 signing_authority: local            # or aws
 signing_key_file: "<path to classical private key>"
 public_key_select_classic: 0x01     # authorize classical key slot 0
@@ -286,9 +286,9 @@ PQC-only and hybrid signing.
 | Area | Supported | Deferred to a future feature pass |
 |------|-----------|-----------------------------------|
 | Format selector | `oca-classic`, `oca-pqc`, `oca-combined` | — |
-| Signature algorithm | Classical class: RSA-3072 PKCS#1 v1.5 + SHA-256 (`0x01`), ECC P-256 + SHA-256 (`0x05`), for both variants. PQC class (`oca-pqc`): ML-DSA-87 (`signature_type_pqc: 0x33`). PQC-only and hybrid signing | RSA-PSS, RSA-4096, ECC P-384, Ed25519; ML-DSA-44 / -65, FN-DSA, SLH-DSA; KEM (ML-KEM) |
+| Signature algorithm | Classical class: RSA-3072 PKCS#1 v1.5 + SHA-256 (`0x01`), ECC P-256 + SHA-256 (`0x05`), ECC P-384 + SHA-384 (`0x06`), for both variants. PQC class (`oca-pqc`): ML-DSA-87 (`signature_type_pqc: 0x33`). PQC-only and hybrid signing | RSA-PSS, RSA-4096, ECC P-521, Ed25519, Ed448; ML-DSA-44 / -65, FN-DSA, SLH-DSA; KEM (ML-KEM) |
 | Hash algorithm | SHA-256 (`0x01`) | All others (`manifest_hash_type` / `payload_hash_type` ≠ `0x01`) |
-| Signing authority | `local`, `aws` for the classical class; `local` for ML-DSA-87 | `hsm`; `aws` for ML-DSA-87 |
+| Signing authority | `local`, `aws` for RSA-3072 and ECC P-256; `local` for ECC P-384 and ML-DSA-87 | `hsm`; `aws` for ECC P-384 and ML-DSA-87 |
 | Payload encryption | AES-256-CBC (`0x02`, the default) and AES-128-CBC (`0x01`), key derived from a pre-shared secret via SP 800-108r1 CTR-HMAC-SHA-256 over the 192-byte input block (`local` authority) | KEM-wrapped keys, any other cipher or KDF identifier, `aws` / `hsm` encryption authority |
 | Multi-image payload | Yes (`PTOC` TOC of 280-byte entries; images 8-byte aligned) | — |
 | ROOT-key revocation & anti-rollback | Classic `public_key_classic_revoke`, `manifest_security_version` (128 posture flags), and `manifest_security_control` update controls — the validator enforces revoke-before-key-use, bit-superset anti-rollback, and a post-verify device-state commit, per signature class, and `public_key_pqc_revoke` on a PQC manifest | — |
@@ -767,6 +767,14 @@ Secure boot ensures that only authorized firmware can execute on the device. Whe
 - SHA-256 digest
 - 64-byte signatures (32-byte r + 32-byte s Big Ints)
 - Smaller signature and key sizes, higher security
+
+**ECC P-384 (`signature_type: 0x06`)**
+- NIST P-384 curve (secp384r1)
+- ECDSA with deterministic signing (RFC 6979)
+- SHA-384 digest of the signed region. `manifest_hash` and the payload hashes
+  stay SHA-256, which the format allows
+- 96-byte signatures (48-byte r + 48-byte s Big Ints), or DER up to 104 bytes
+- About 192-bit security strength, where RSA-3072 and P-256 give about 128
 
 **ML-DSA-87 (`signature_type_pqc: 0x33`, `oca-pqc` only)**
 - FIPS 204 ML-DSA-87, the first algorithm supported in the post-quantum signature class

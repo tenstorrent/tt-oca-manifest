@@ -29,11 +29,13 @@ from tt_boot_manifest.oca.entry import pack_oca_bundle
 from tt_boot_manifest.oca.validators import OcaConfigError
 from oca_fixtures import (
     ECC_P256_KEY_PATH,
+    ECC_P384_KEY_PATH,
     RSA_3072_KEY_PATH,
     RSA_EXPONENT_KEYS,
     unsigned_config,
 )
 from oca_fixtures.manifest_reader import (
+    classic_signature_valid,
     load_public_key,
     public_key_bytes,
     signature_bytes,
@@ -103,6 +105,63 @@ def test_ecc_p256_signature_verifies_independently(tmp_path):
     verify_classic_signature(manifest, signed_region)
 
 
+def test_ecc_p384_signature_verifies_independently(tmp_path):
+    cfg = _secure_config(tmp_path, sig_type_oca=0x06, key_file=ECC_P384_KEY_PATH)
+    bundle = pack_oca_bundle(cfg)
+    manifest, signed_region, signature, sig_type = _parse_bundle(bundle)
+    assert sig_type == 0x06
+
+    public_key = load_public_key(manifest)
+    assert isinstance(public_key.curve, ec.SECP384R1)
+    # Raw ECDSA is a fixed 96 bytes: r || s, each 48 big-endian.
+    assert len(signature) == 96
+    verify_classic_signature(manifest, signed_region)
+
+
+@pytest.mark.parametrize("sig_type_oca,key_file,other_digest,other_curve", [
+    (0x05, ECC_P256_KEY_PATH, hashes.SHA384, ec.SECP256R1),
+    (0x06, ECC_P384_KEY_PATH, hashes.SHA256, ec.SECP384R1),
+])
+def test_an_ecdsa_signature_fails_any_other_message_digest_or_key(
+        tmp_path, sig_type_oca, key_file, other_digest, other_curve):
+    """A tampered signed region, the other ECDSA type's digest, and another key
+    on the same curve all fail, which pins the positive case to the digest the
+    format names for the type."""
+    manifest = bytearray(pack_oca_bundle(
+        _secure_config(tmp_path, sig_type_oca, key_file))[: oca_consts.OCA_CLASSIC_BODY_SIZE])
+    assert classic_signature_valid(bytes(manifest))
+
+    assert not classic_signature_valid(bytes(manifest), ecdsa_digest=other_digest)
+
+    tampered = bytearray(manifest)
+    tampered[oca_consts.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    assert not classic_signature_valid(bytes(tampered))
+
+    other_point = ec.generate_private_key(other_curve()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    start = oca_consts.OFF_PUBLIC_KEY_CLASSIC
+    manifest[start:start + len(other_point)] = other_point
+    assert not classic_signature_valid(bytes(manifest),
+                                       region=bytes(manifest[: oca_consts.OFF_PUBLIC_KEY_CLASSIC]))
+
+
+@pytest.mark.parametrize("sig_type_oca,key_file", [
+    (0x05, ECC_P384_KEY_PATH),
+    (0x06, ECC_P256_KEY_PATH),
+])
+def test_an_ecdsa_type_refuses_a_key_on_another_curve(tmp_path, sig_type_oca, key_file):
+    """The curve is the signature type's, so a key on another curve is the key
+    file's fault and is refused before anything is signed."""
+    with pytest.raises(OcaConfigError) as exc:
+        pack_oca_bundle(_secure_config(tmp_path, sig_type_oca, key_file))
+    assert exc.value.field_name == "signing_key_file"
+
+
+def test_ecc_p384_bundle_is_byte_identical_across_packs(tmp_path):
+    cfg = _secure_config(tmp_path, sig_type_oca=0x06, key_file=ECC_P384_KEY_PATH)
+    assert pack_oca_bundle(dict(cfg)) == pack_oca_bundle(dict(cfg))
+
+
 def test_signed_region_tamper_detection(tmp_path):
     cfg = _secure_config(tmp_path, sig_type_oca=0x01, key_file=RSA_3072_KEY_PATH)
     bundle = pack_oca_bundle(cfg)
@@ -162,15 +221,22 @@ def test_secure_boot_fields_populated_when_enabled(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_public_key_classic_is_a_sec1_point_for_ecdsa(tmp_path):
+@pytest.mark.parametrize("sig_type_oca,key_file,point_len", [
+    (0x05, ECC_P256_KEY_PATH, 65),
+    (0x06, ECC_P384_KEY_PATH, 97),
+])
+def test_public_key_classic_is_a_sec1_point_for_ecdsa(tmp_path, sig_type_oca, key_file,
+                                                      point_len):
     """A raw ECDSA key is a SEC1 uncompressed point, and the bytes past
     public_key_size_classic are zero."""
-    cfg = _secure_config(tmp_path, sig_type_oca=0x05, key_file=ECC_P256_KEY_PATH)
+    cfg = _secure_config(tmp_path, sig_type_oca=sig_type_oca, key_file=key_file)
     bundle = pack_oca_bundle(cfg)
     manifest = bundle[: oca_consts.OCA_CLASSIC_BODY_SIZE]
 
     encoded = public_key_bytes(manifest)     # asserts the zero tail itself
-    assert len(encoded) == 65
+    assert len(encoded) == point_len
+    assert struct.unpack_from(
+        "<H", manifest, oca_consts.OFF_PUBLIC_KEY_SIZE_CLASSIC)[0] == point_len
     assert encoded[0] == 0x04, "SEC1 uncompressed point prefix"
     assert isinstance(load_public_key(manifest), ec.EllipticCurvePublicKey)
 
@@ -262,9 +328,13 @@ def test_signature_verifies_for_both_exponents(
     verify_classic_signature(manifest, signed_region)
 
 
-def test_der_public_key_rejected_for_ecdsa(tmp_path):
+@pytest.mark.parametrize("sig_type_oca,key_file", [
+    (0x05, ECC_P256_KEY_PATH),
+    (0x06, ECC_P384_KEY_PATH),
+])
+def test_der_public_key_rejected_for_ecdsa(tmp_path, sig_type_oca, key_file):
     """ASN.1 DER has no defined structure for a bare EC public key."""
-    cfg = _secure_config(tmp_path, sig_type_oca=0x05, key_file=ECC_P256_KEY_PATH)
+    cfg = _secure_config(tmp_path, sig_type_oca=sig_type_oca, key_file=key_file)
     cfg["public_key_encoding"] = 0x01
     with pytest.raises(OcaConfigError) as exc:
         pack_oca_bundle(cfg)
@@ -296,7 +366,12 @@ def test_classic_encodings_beyond_der_and_raw_are_refused(tmp_path, field, value
     assert exc.value.deferred_feature == deferred
 
 
-def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path):
+@pytest.mark.parametrize("sig_type_oca,key_file,der_max", [
+    (0x05, ECC_P256_KEY_PATH, 72),
+    (0x06, ECC_P384_KEY_PATH, 104),
+])
+def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path, sig_type_oca,
+                                                            key_file, der_max):
     """The one place a size field is a maximum rather than an exact count.
 
     signature_size_classic lies inside the region its own signature covers, so
@@ -304,7 +379,7 @@ def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path):
     The field therefore carries the algorithm maximum, the DER length octets give
     the real length, and the gap between them is zero-filled.
     """
-    cfg = _secure_config(tmp_path, sig_type_oca=0x05, key_file=ECC_P256_KEY_PATH)
+    cfg = _secure_config(tmp_path, sig_type_oca=sig_type_oca, key_file=key_file)
     cfg["signature_encoding"] = 0x01
     bundle = pack_oca_bundle(cfg)
     manifest = bundle[: oca_consts.OCA_CLASSIC_BODY_SIZE]
@@ -312,10 +387,10 @@ def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path):
 
     declared = struct.unpack_from(
         "<H", manifest, oca_consts.OFF_SIGNATURE_SIZE_CLASSIC)[0]
-    assert declared == 72, "P-256 maximum DER ECDSA-Sig-Value"
+    assert declared == der_max, "the algorithm's maximum DER ECDSA-Sig-Value"
 
     actual = signature_bytes(manifest)       # asserts the zero gap itself
-    assert 70 <= len(actual) <= 72
+    assert der_max - 2 <= len(actual) <= der_max
     verify_classic_signature(manifest, signed_region)
 
 
@@ -514,7 +589,7 @@ def test_signature_class_revoke_rejects_reserved_bits(tmp_path, value):
 
 @pytest.mark.parametrize(
     "sig_type_oca,key_file",
-    [(0x01, RSA_3072_KEY_PATH), (0x05, ECC_P256_KEY_PATH)],
+    [(0x01, RSA_3072_KEY_PATH), (0x05, ECC_P256_KEY_PATH), (0x06, ECC_P384_KEY_PATH)],
 )
 def test_raw_public_key_encoding_round_trip(tmp_path, sig_type_oca, key_file):
     """A raw public key is the value as its own standard defines it: for RSA a
@@ -547,7 +622,8 @@ def test_raw_public_key_encoding_round_trip(tmp_path, sig_type_oca, key_file):
 
 @pytest.mark.parametrize(
     "sig_type_oca,key_file,expected_len",
-    [(0x01, RSA_3072_KEY_PATH, 384), (0x05, ECC_P256_KEY_PATH, 64)],
+    [(0x01, RSA_3072_KEY_PATH, 384), (0x05, ECC_P256_KEY_PATH, 64),
+     (0x06, ECC_P384_KEY_PATH, 96)],
 )
 def test_raw_signature_encoding_verifies(tmp_path, sig_type_oca, key_file, expected_len):
     """A raw signature is big-endian too: the RSA signature integer as produced,

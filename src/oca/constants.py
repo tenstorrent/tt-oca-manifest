@@ -332,6 +332,7 @@ class OcaClassicSignatureType(Enum):
     unsupported values are rejected at config-load time."""
     RSA_3072_PKCS1V15_SHA256 = 0x01
     ECDSA_P256_SHA256 = 0x05
+    ECDSA_P384_SHA384 = 0x06
 
 
 class OcaClassicHashType(Enum):
@@ -410,6 +411,7 @@ CLASSIC_DER_PUBLIC_KEY_TYPES = frozenset({
 })
 CLASSIC_DER_SIGNATURE_TYPES = frozenset({
     OcaClassicSignatureType.ECDSA_P256_SHA256.value,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value,
 })
 
 # Raw (0x02) lengths are fixed by the algorithm, and the size field carries them
@@ -419,6 +421,7 @@ CLASSIC_DER_SIGNATURE_TYPES = frozenset({
 RSA_3072_MODULUS_BYTES = 384
 RSA_PUBLIC_EXPONENT_BYTES = 4
 EC_P256_COORD_BYTES = 32
+EC_P384_COORD_BYTES = 48
 SEC1_UNCOMPRESSED_PREFIX = 0x04
 
 CLASSIC_RAW_PUBLIC_KEY_LENGTHS = {
@@ -426,24 +429,30 @@ CLASSIC_RAW_PUBLIC_KEY_LENGTHS = {
         RSA_3072_MODULUS_BYTES + RSA_PUBLIC_EXPONENT_BYTES,      # 388
     OcaClassicSignatureType.ECDSA_P256_SHA256.value:
         1 + (2 * EC_P256_COORD_BYTES),                           # 65
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value:
+        1 + (2 * EC_P384_COORD_BYTES),                           # 97
 }
 CLASSIC_RAW_SIGNATURE_LENGTHS = {
     OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value:
         RSA_3072_MODULUS_BYTES,                                  # 384
     OcaClassicSignatureType.ECDSA_P256_SHA256.value:
         2 * EC_P256_COORD_BYTES,                                 # 64
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value:
+        2 * EC_P384_COORD_BYTES,                                 # 96
 }
 
 # DER ECDSA signatures are the one place the size field is a MAXIMUM rather than
 # an exact count. Every `*_size_*` field lies inside the region its companion
 # signature covers, so its value has to be fixed before the signature exists —
-# yet a DER ECDSA-Sig-Value is 70-72 bytes depending on the leading-zero and
-# high-bit handling of r and s, and deterministic signing (RFC 6979) offers no
-# sign-measure-re-sign loop that converges. The field therefore carries the
-# algorithm's maximum DER length, the DER length octets self-describe the actual
-# size within it, and the bytes between the two are 0x00.
+# yet a DER ECDSA-Sig-Value is 70-72 bytes for P-256, and 102-104 for P-384,
+# depending on the leading-zero and high-bit handling of r and s, and
+# deterministic signing (RFC 6979) offers no sign-measure-re-sign loop that
+# converges. The field therefore carries the algorithm's maximum DER length, the
+# DER length octets self-describe the actual size within it, and the bytes
+# between the two are 0x00.
 CLASSIC_DER_SIGNATURE_MAX_LENGTHS = {
     OcaClassicSignatureType.ECDSA_P256_SHA256.value: 72,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value: 104,
 }
 
 
@@ -464,10 +473,11 @@ class OcaPqcSignatureType(Enum):
 # and the authorities each type signs through are the signing layer's
 # SIGNING_AUTHORITIES_BY_TYPE entry for its signing type. The OCA codes are not
 # the signing layer's: OCA RSA (0x01) happens to equal its value, but OCA ECDSA
-# (0x05) does not.
+# (0x05, 0x06) does not.
 CLASSIC_SIGNING_TYPES = {
     OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value: ManifestSignatureType.RSA_3072.value,
     OcaClassicSignatureType.ECDSA_P256_SHA256.value: ManifestSignatureType.ECC_P_256.value,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value: ManifestSignatureType.ECC_P_384.value,
 }
 PQC_SIGNING_TYPES = {
     OcaPqcSignatureType.ML_DSA_87.value: ManifestSignatureType.ML_DSA_87.value,

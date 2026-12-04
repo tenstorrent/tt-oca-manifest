@@ -9,10 +9,12 @@ class ManifestSignatureType(Enum):
     RSA_3072 = 1
     ECC_P_256 = 2
     ML_DSA_87 = 3
+    ECC_P_384 = 4
 
 RSA_3072_KEY_SZ_BITS = 3072
 RSA_3072_KEY_SZ_BYTES = RSA_3072_KEY_SZ_BITS // 8
 EC_256_KEY_SZ_BYTES = 32
+EC_384_KEY_SZ_BYTES = 48
 SHA256_DIGEST_SIZE_BYTES = 32
 # FIPS 204 raw encodings, fixed by the parameter set.
 ML_DSA_87_PUBLIC_KEY_SZ_BYTES = 2592

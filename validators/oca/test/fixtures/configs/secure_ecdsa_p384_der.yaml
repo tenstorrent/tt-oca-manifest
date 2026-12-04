@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
+# ECDSA P-384 signed manifest with a DER (RFC 3279 ECDSA-Sig-Value) signature.
+# signature_size_classic carries the P-384 maximum, 104, and the bytes between
+# the end of the DER value and that size are zero.
+manifest_format: oca-classic
+manifest_identifier: "ECC384D"
+description: "ECDSA P-384 signed fixture (DER signature)"
+secure_boot: 1
+signature_type: 0x06
+signing_authority: local
+signing_key_name: "test_dev_rom_key_0"
+signing_key_id: "1234567890"
+signing_key_file: "tests/signing_keys/ec_p384_private_key.pem"
+allow_test_signing_key: true   # committed development key — never for a real build
+public_key_select_classic: 0x01
+signature_encoding: 0x01   # RFC 3279 ECDSA-Sig-Value
+timestamp: 1764633600
+manifest_content_version:
+  major: 1
+  minor: 0
+  patch: 0
+payload_images:
+  - type: "ECC384DXBLSTAGE1"
+    path: "examples/oca_classic_basic/dummy_image.bin"

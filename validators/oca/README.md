@@ -178,7 +178,7 @@ Expected `make check` output (tail) — every unit test + every fixture
 round-trip passes:
 
 ```
-351/351 passed
+353/353 passed
 PASS: all_constraints
 PASS: basic
 PASS: control_plane
@@ -188,15 +188,18 @@ PASS: encrypted_aes_pqc_mldsa
 PASS: multi_image
 PASS: pqc_basic
 PASS: pqc_hybrid_ecdsa
+PASS: pqc_hybrid_ecdsa_p384
 PASS: pqc_hybrid_rsa
 PASS: pqc_secure_mldsa
 PASS: pqc_secure_rsa
 PASS: secure_ecdsa
+PASS: secure_ecdsa_p384
+PASS: secure_ecdsa_p384_der
 PASS: secure_rsa
 PASS: secure_rsa_der
 PASS: secure_rsa_e3
 PASS: secure_rsa_e3_der
-17/17 passed
+20/20 passed
 check: complete
 ```
 
@@ -229,6 +232,7 @@ out — every row from `[secure_boot]` down — is off.
 | `[hash] sha2_256` | `true` | Compute SHA2-256 for `manifest_hash_type` and `payload_hash_type`. At least one hash must be on. |
 | `[signature_classic] rsa_3072_pkcs1v15_sha256` | `true` | Verify RSA-3072, RSASSA-PKCS1-v1_5, SHA-256. |
 | `[signature_classic] ecdsa_p256_sha256` | `true` | Verify ECDSA P-256, SHA-256. |
+| `[signature_classic] ecdsa_p384_sha384` | `true` | Verify ECDSA P-384, SHA-384. |
 | `[signature_pqc] ml_dsa_87` | `true` | Verify FIPS 204 ML-DSA-87. Needs `[variants] oca_pqc`. |
 | `[der] rsa_public_key` | `true` | Accept DER (PKCS#1) RSA public keys. Needs an RSA algorithm. |
 | `[der] ecdsa_signature` | `true` | Accept DER ECDSA signatures. Needs an ECDSA algorithm. |
@@ -320,7 +324,8 @@ fail until it is done.
 7. **Add the macro to `lib/oca_config_check.h`**: a missing-setting guard, a
    line in the 0-or-1 check, and every guard that names the macros of its kind.
    Those are the signature guards (no algorithm, and `[secure_boot] disabled`),
-   the PQC-variant guard, the no-hash guard and the payload-encryption guards.
+   the guard of its `[der]` switch, the PQC-variant guard, the no-hash guard
+   and the payload-encryption guards.
    The guard that pairs the cipher, KDF and key source compares one of each, so
    a second KDF or key source means rewriting it to compare any of each. Add it
    to the build guard's name too, in `OCA_BUILD_GUARD_NAME()` and
@@ -399,7 +404,7 @@ upon on the current boot path is rejected too.
 | manifest format (magic) | `OCAC` (classic), `OCAP` (PQC) | one library parses both; magic selects the path |
 | `manifest_hash_type` | SHA2-256 (`0x01`) | computed by the host `hash` callback; any other digest the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED` before anything is hashed, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
 | `payload_hash_type` | SHA2-256 (`0x01`) | covers `payload_hash`, the chain and every TOC entry hash; refused like `manifest_hash_type` when a payload is declared, by `oca_validate_manifest()` before the signature and again at the payload stage. `payload_hash` and `payload_hash_chain` must be zero past the digest, as `manifest_hash` must, or the payload is refused with `OCA_FAIL_PAYLOAD_HASH` or `OCA_FAIL_PAYLOAD_HASH_CHAIN` |
-| `signature_type_classic` | RSA-3072-PKCS#1v1.5-SHA256 (`0x01`), ECDSA-P256-SHA256 (`0x05`) | the primitive is passed to the host `verify_signature` callback; the callback owns the math. Under secure boot, any other algorithm the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
+| `signature_type_classic` | RSA-3072-PKCS#1v1.5-SHA256 (`0x01`), ECDSA-P256-SHA256 (`0x05`), ECDSA-P384-SHA384 (`0x06`) | the primitive is passed to the host `verify_signature` callback; the callback owns the math. Under secure boot, any other algorithm the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
 | `signature_encoding_classic` / `public_key_encoding_classic` | raw (`0x02`); ASN.1 DER (`0x01`) for RSA public keys and ECDSA signatures | each DER encoding can be turned off in `[der]`, after which it is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`; DER for any other value is `OCA_FAIL_CRYPTO_FIELD_SIZE`. An integrator encoding (`0xF0`–`0xFF`) is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, any other value with `OCA_FAIL_ALGORITHM_RESERVED`. Under secure boot, every key and signature field of an enforced class must be zero past its declared size, or the manifest is refused with `OCA_FAIL_CRYPTO_FIELD_SIZE` |
 | `secure_boot_control` signature classes | classical, PQC, or both (hybrid) | under secure boot at least one class must be set, and the PQC class only on an `OCAP` manifest (else `OCA_FAIL_SIGNATURE_CLASS_CONTROL`); each enforced class's key is authorized against its own anchor family, and a hybrid manifest needs both signatures to verify |
 | `signature_type_pqc` | ML-DSA-87 (`0x33`) | pure FIPS 204 over the signed region, empty context; the host `verify_signature` callback owns the math. ML-DSA-44 / -65 and SLH-DSA are refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value (including `0x41` / `0x42`, held for FN-DSA) with `OCA_FAIL_ALGORITHM_RESERVED` |
@@ -458,12 +463,12 @@ integrator knows the current boundary:
 - **Digests other than SHA2-256** — the format's SHA2-384/-512, SHA3 and
   SHAKE256 digests are listed in `[hash]` but not implemented, so a manifest
   naming one is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`.
-- **Signature algorithms other than RSA-3072-PKCS#1v1.5, ECDSA-P256 and
-  ML-DSA-87** — the library has no rules for the format's other RSA, ECDSA,
-  EdDSA, ML-DSA and SLH-DSA algorithms, so no build configuration can turn one
-  on (the generator stops the build). Manifests naming them are refused with
-  `OCA_FAIL_ALGORITHM_NOT_ENABLED`. "Implementing an algorithm" above lists
-  every step of adding one.
+- **Signature algorithms other than RSA-3072-PKCS#1v1.5, ECDSA-P256,
+  ECDSA-P384 and ML-DSA-87** — the library has no rules for the format's other
+  RSA, ECDSA, EdDSA, ML-DSA and SLH-DSA algorithms, so no build configuration
+  can turn one on (the generator stops the build). Manifests naming them are
+  refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`. "Implementing an algorithm"
+  above lists every step of adding one.
 - **Composite CBC-HMAC and AEAD (e.g. GCM-SIV) encryption modes, SM4, KDFs
   other than SP 800-108r1 with HMAC-SHA-256, and the KEM-unwrapped DEK**
   (`input_key_source` b010) — only plain AES-128-CBC and AES-256-CBC, derived

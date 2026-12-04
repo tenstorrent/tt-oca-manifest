@@ -26,6 +26,14 @@ RAW_ENCODING = oca_consts.OcaClassicPublicKeyEncoding.RAW_BYTES.value
 
 RSA_3072 = oca_consts.OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value
 ECDSA_P256 = oca_consts.OcaClassicSignatureType.ECDSA_P256_SHA256.value
+ECDSA_P384 = oca_consts.OcaClassicSignatureType.ECDSA_P384_SHA384.value
+
+# Each ECDSA type's curve and digest. Stated here, not read from the signing
+# layer, so this reader checks the packer's choice instead of repeating it.
+ECDSA_CURVE_AND_DIGEST = {
+    ECDSA_P256: (ec.SECP256R1, hashes.SHA256),
+    ECDSA_P384: (ec.SECP384R1, hashes.SHA384),
+}
 
 _RSA_SPKI_ALGORITHM_ID = bytes.fromhex("300d06092a864886f70d0101010500")
 
@@ -90,8 +98,9 @@ def load_public_key(body: bytes):
         modulus = int.from_bytes(encoded[:oca_consts.RSA_3072_MODULUS_BYTES], "big")
         exponent = int.from_bytes(encoded[oca_consts.RSA_3072_MODULUS_BYTES:], "big")
         return rsa.RSAPublicNumbers(exponent, modulus).public_key()
-    if sig_type == ECDSA_P256:
-        return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), encoded)
+    if sig_type in ECDSA_CURVE_AND_DIGEST:
+        curve, _ = ECDSA_CURVE_AND_DIGEST[sig_type]
+        return ec.EllipticCurvePublicKey.from_encoded_point(curve(), encoded)
     raise AssertionError(f"unexpected classic signature_type {sig_type:#x}")
 
 
@@ -125,8 +134,11 @@ def signature_bytes(body: bytes) -> bytes:
     return field[:declared]
 
 
-def verify_classic_signature(body: bytes, signed_region: bytes) -> None:
-    """Verify the embedded signature over `signed_region`. Raises on failure."""
+def verify_classic_signature(body: bytes, signed_region: bytes, ecdsa_digest=None) -> None:
+    """Verify the embedded signature over `signed_region`. Raises on failure.
+
+    An ECDSA signature is checked under its type's digest, or under
+    `ecdsa_digest` when a test asks whether another digest would also pass."""
     sig_type = body[oca_consts.OFF_SIGNATURE_TYPE_CLASSIC]
     encoding = body[oca_consts.OFF_SIGNATURE_ENCODING_CLASSIC]
     public_key = load_public_key(body)
@@ -135,22 +147,26 @@ def verify_classic_signature(body: bytes, signed_region: bytes) -> None:
     if sig_type == RSA_3072:
         public_key.verify(raw, signed_region, padding.PKCS1v15(), hashes.SHA256())
         return
-    if sig_type != ECDSA_P256:
+    if sig_type not in ECDSA_CURVE_AND_DIGEST:
         raise AssertionError(f"unexpected classic signature_type {sig_type:#x}")
+    if ecdsa_digest is None:
+        _, ecdsa_digest = ECDSA_CURVE_AND_DIGEST[sig_type]
 
     if encoding == RAW_ENCODING:
         # r || s big-endian; `cryptography` wants DER.
         half = len(raw) // 2
         raw = encode_dss_signature(int.from_bytes(raw[:half], "big"),
                                    int.from_bytes(raw[half:], "big"))
-    public_key.verify(raw, signed_region, ec.ECDSA(hashes.SHA256()))
+    public_key.verify(raw, signed_region, ec.ECDSA(ecdsa_digest()))
 
 
-def classic_signature_valid(body: bytes, region: bytes = None) -> bool:
+def classic_signature_valid(body: bytes, region: bytes = None, ecdsa_digest=None) -> bool:
     """Whether the classical signature verifies over `region` (by default the
-    manifest's own signed region)."""
+    manifest's own signed region), an ECDSA one under `ecdsa_digest` (by
+    default its type's digest)."""
     try:
-        verify_classic_signature(body, signed_region(body) if region is None else region)
+        verify_classic_signature(body, signed_region(body) if region is None else region,
+                                 ecdsa_digest)
     except InvalidSignature:
         return False
     return True

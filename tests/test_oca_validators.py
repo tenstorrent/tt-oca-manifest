@@ -107,7 +107,7 @@ def test_co_signers_list_nonempty_rejected(tmp_path):
     assert exc.value.field_name == "co_signers"
 
 
-@pytest.mark.parametrize("sig_type", [0x02, 0x03, 0x04, 0x06, 0x07, 0x0A, 0x0B, 0xF0])
+@pytest.mark.parametrize("sig_type", [0x02, 0x03, 0x04, 0x07, 0x0A, 0x0B, 0xF0])
 def test_unsupported_signature_algorithm_rejected(tmp_path, sig_type):
     cfg = _base_config(tmp_path)
     cfg["secure_boot"] = 1
@@ -123,11 +123,11 @@ def test_unsupported_signature_algorithm_rejected(tmp_path, sig_type):
 
 
 def test_supported_signature_types_not_rejected_by_deferred_check(tmp_path):
-    """Sanity: 0x01 and 0x05 must NOT be flagged as deferred features —
+    """Sanity: 0x01, 0x05 and 0x06 must NOT be flagged as deferred features —
     they're the supported set. They may still raise downstream when secure
     boot signing isn't wired up, but NOT OcaConfigError with the
     `Unsupported signature algorithm` reason."""
-    for sig_type in (0x01, 0x05):
+    for sig_type in (0x01, 0x05, 0x06):
         cfg = _base_config(tmp_path)
         cfg["secure_boot"] = 1
         cfg["signature_type"] = sig_type

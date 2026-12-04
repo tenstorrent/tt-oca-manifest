@@ -148,7 +148,7 @@ CLASSICAL_SIGNATURES = (
     _algorithm("signature_classic", "ecdsa_p256_sha256", 0x05,
                "ECDSA P-256, SHA-256", "OCA_CFG_SIG_ECDSA_P256_SHA256"),
     _algorithm("signature_classic", "ecdsa_p384_sha384", 0x06,
-               "ECDSA P-384, SHA-384"),
+               "ECDSA P-384, SHA-384", "OCA_CFG_SIG_ECDSA_P384_SHA384"),
     _algorithm("signature_classic", "ecdsa_p521_sha512", 0x07,
                "ECDSA P-521, SHA-512"),
     _algorithm("signature_classic", "ed25519", 0x0A, "Ed25519"),

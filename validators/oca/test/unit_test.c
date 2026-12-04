@@ -34,6 +34,7 @@
 #define CFG_PQC        OCA_CFG_VARIANT_PQC
 #define CFG_RSA        OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256
 #define CFG_ECDSA      OCA_CFG_SIG_ECDSA_P256_SHA256
+#define CFG_ECDSA_P384 OCA_CFG_SIG_ECDSA_P384_SHA384
 #define CFG_ML_DSA_87  OCA_CFG_SIG_ML_DSA_87
 #define CFG_DER_RSA    OCA_CFG_DER_RSA_PUBLIC_KEY
 #define CFG_DER_ECDSA  OCA_CFG_DER_ECDSA_SIGNATURE
@@ -5891,6 +5892,67 @@ TEST(test_inconsistent_crypto_field_sizes_are_rejected)
     ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
 }
 
+TEST(test_ecdsa_p384_crypto_field_sizes_are_accepted)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_secure_manifest(buf);
+
+    /* Raw ECDSA P-384: a 96-byte signature and a 97-byte SEC1 point. */
+    buf[OCA_OFF_SIGNATURE_TYPE] = OCA_PRIMITIVE_ECDSA_P384_SHA384;
+    toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, 96u);
+    toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, 97u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_OK);
+
+    /* DER: the size field carries the P-384 maximum. */
+    buf[OCA_OFF_SIGNATURE_ENCODING] = OCA_ENCODING_DER;
+    toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, 104u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_OK);
+}
+
+/* Sets an ECDSA P-384 description on a secure manifest: the signature's
+ * encoding and size, and the raw key's size. */
+static void describe_ecdsa_p384(uint8_t *buf, oca_encoding_t signature_encoding,
+                                uint16_t signature_size, uint16_t public_key_size)
+{
+    build_secure_manifest(buf);
+    buf[OCA_OFF_SIGNATURE_TYPE] = OCA_PRIMITIVE_ECDSA_P384_SHA384;
+    buf[OCA_OFF_SIGNATURE_ENCODING] = (uint8_t)signature_encoding;
+    toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, signature_size);
+    toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, public_key_size);
+}
+
+TEST(test_ecdsa_p384_inconsistent_crypto_field_sizes_are_rejected)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+
+    /* The P-256 sizes, together and one at a time. */
+    describe_ecdsa_p384(buf, OCA_ENCODING_RAW, 64u, 65u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+    describe_ecdsa_p384(buf, OCA_ENCODING_RAW, 64u, 97u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+    describe_ecdsa_p384(buf, OCA_ENCODING_RAW, 96u, 65u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+
+    /* A DER size that is an actual length, or the P-256 maximum, rather than
+     * the P-384 maximum. */
+    describe_ecdsa_p384(buf, OCA_ENCODING_DER, 102u, 97u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+    describe_ecdsa_p384(buf, OCA_ENCODING_DER, 72u, 97u);
+    ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+
+    /* DER is not defined for an EC public key. */
+    describe_ecdsa_p384(buf, OCA_ENCODING_RAW, 96u, 97u);
+    buf[OCA_OFF_PUBLIC_KEY_ENCODING] = OCA_ENCODING_DER;
+    ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+
+    /* The P-384 sizes under the P-256 type. */
+    if (CFG_ECDSA) {
+        describe_ecdsa_p384(buf, OCA_ENCODING_RAW, 96u, 97u);
+        buf[OCA_OFF_SIGNATURE_TYPE] = OCA_PRIMITIVE_ECDSA_P256_SHA256;
+        ASSERT_EQ_INT(check_sizes(buf), OCA_FAIL_CRYPTO_FIELD_SIZE);
+    }
+}
+
 /* The signing description is a Secure-Boot-only field, validated only when
  * secure boot is in force. A non-secure manifest's description is ignored —
  * even a class it names, and even a description that is nonsense. */
@@ -6285,7 +6347,8 @@ TEST(test_every_signature_type_resolves_against_the_format_and_the_build)
                 oca_signature_algorithm(families[f], type, &status);
             const int enabled = families[f] == OCA_KEY_ALGO_PQC
                 ? (type == 0x33u && CFG_ML_DSA_87)
-                : ((type == 0x01u && CFG_RSA) || (type == 0x05u && CFG_ECDSA));
+                : ((type == 0x01u && CFG_RSA) || (type == 0x05u && CFG_ECDSA)
+                   || (type == 0x06u && CFG_ECDSA_P384));
             if (enabled) {
                 ASSERT_EQ_INT(status, OCA_OK);
                 ASSERT_TRUE(row != NULL && row->type == type);
@@ -6339,6 +6402,17 @@ TEST(test_signature_rows_carry_the_format_encoded_lengths)
         ASSERT_EQ_INT(ecdsa->signature_der,
                       CFG_DER_ECDSA ? OCA_DER_ENABLED : OCA_DER_DISABLED);
         ASSERT_EQ_INT(ecdsa->signature_der_max, 72);
+    }
+
+    const oca_signature_algorithm_t *ecdsa_p384 =
+        row_if_enabled(OCA_KEY_ALGO_CLASSIC, 0x06u, CFG_ECDSA_P384);
+    if (ecdsa_p384 != NULL) {
+        ASSERT_EQ_INT(ecdsa_p384->public_key_raw, 97);
+        ASSERT_EQ_INT(ecdsa_p384->signature_raw, 96);
+        ASSERT_EQ_INT(ecdsa_p384->public_key_der, OCA_DER_UNDEFINED);
+        ASSERT_EQ_INT(ecdsa_p384->signature_der,
+                      CFG_DER_ECDSA ? OCA_DER_ENABLED : OCA_DER_DISABLED);
+        ASSERT_EQ_INT(ecdsa_p384->signature_der_max, 104);
     }
 
     const oca_signature_algorithm_t *ml_dsa =
@@ -6467,6 +6541,13 @@ TEST(test_a_signature_algorithm_the_build_leaves_off_is_refused)
         toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, 64u);
         toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, 65u);
         ASSERT_EQ_INT(check_sizes(buf), CFG_ECDSA ? OCA_OK : OCA_FAIL_ALGORITHM_NOT_ENABLED);
+
+        build_secure_manifest(buf);
+        buf[OCA_OFF_SIGNATURE_TYPE] = OCA_PRIMITIVE_ECDSA_P384_SHA384;
+        toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, 96u);
+        toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, 97u);
+        ASSERT_EQ_INT(check_sizes(buf),
+                      CFG_ECDSA_P384 ? OCA_OK : OCA_FAIL_ALGORITHM_NOT_ENABLED);
     }
     if (CFG_PQC) {
         static uint8_t pqc[OCA_PQC_BODY_SIZE];
@@ -6546,7 +6627,7 @@ TEST(test_a_build_without_secure_boot_refuses_every_check_it_left_out)
 TEST(test_classic_description_accepts_only_supported_primitives)
 {
     static const uint8_t not_enabled[] = {
-        0x02u, 0x03u, 0x04u, 0x06u, 0x07u, 0x0Au, 0x0Bu, 0xF0u, 0xFFu,
+        0x02u, 0x03u, 0x04u, 0x07u, 0x0Au, 0x0Bu, 0xF0u, 0xFFu,
     };
     static const uint8_t reserved[] = { 0x00u, 0x08u, 0x09u, 0x0Cu, 0x33u, 0xEFu };
     uint8_t buf[OCA_CLASSIC_BODY_SIZE];
@@ -6647,6 +6728,15 @@ TEST(test_a_der_encoding_the_build_leaves_off_is_refused)
         buf[OCA_OFF_SIGNATURE_ENCODING] = OCA_ENCODING_DER;
         toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, 72u);
         toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, 65u);
+        ASSERT_EQ_INT(check_sizes(buf),
+                      CFG_DER_ECDSA ? OCA_OK : OCA_FAIL_ALGORITHM_NOT_ENABLED);
+    }
+    if (CFG_CLASSIC && CFG_ECDSA_P384) {
+        build_secure_manifest(buf);
+        buf[OCA_OFF_SIGNATURE_TYPE] = OCA_PRIMITIVE_ECDSA_P384_SHA384;
+        buf[OCA_OFF_SIGNATURE_ENCODING] = OCA_ENCODING_DER;
+        toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, 104u);
+        toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, 97u);
         ASSERT_EQ_INT(check_sizes(buf),
                       CFG_DER_ECDSA ? OCA_OK : OCA_FAIL_ALGORITHM_NOT_ENABLED);
     }
@@ -9393,6 +9483,10 @@ int main(int argc, char **argv)
                 test_consistent_crypto_field_sizes_are_accepted);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA && CFG_ECDSA && CFG_DER_ECDSA,
                 test_inconsistent_crypto_field_sizes_are_rejected);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_ECDSA_P384 && CFG_DER_ECDSA,
+                test_ecdsa_p384_crypto_field_sizes_are_accepted);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_ECDSA_P384 && CFG_DER_ECDSA,
+                test_ecdsa_p384_inconsistent_crypto_field_sizes_are_rejected);
     RUN_TEST_IF(CFG_CLASSIC, test_crypto_field_sizes_ignored_on_a_non_secure_manifest);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_crypto_field_sizes_engage_when_the_device_enforces_secure_boot);

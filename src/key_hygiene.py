@@ -57,6 +57,8 @@ from cryptography.hazmat.primitives import serialization
 # `tests/test_key_hygiene.py` recomputes this from the keys on disk and fails if
 # the two disagree, so a newly added test key cannot slip past unpinned.
 COMMITTED_TEST_KEY_FINGERPRINTS = {
+    "241637a296080cb7fa9a55c4b43c8a67179e0af9101e29f36138801b5f7c4160":
+        "tests/signing_keys/ec_p384_private_key.pem",
     "be6d01b596cf6be468cc5143e1e95e01dbfa944e7072552966223319a0d776c3":
         "tests/signing_keys/ec_private_key.pem",
     "d8ffccad54e348416be4c81d338c618afa74cf0ac0d177cae9d5c62ca6974e9e":
