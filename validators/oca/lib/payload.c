@@ -528,29 +528,25 @@ static oca_result_t check_cleartext_payload(const uint8_t *payload, size_t paylo
 }
 
 /**
- * @brief The input_key_source field of payload_encryption_control.
- *
- * Read in one place, so the algorithm check and the decryption input cannot
- * disagree about which source the manifest names.
- *
- * @param[in] body  Manifest body.
- * @return The three-bit source, shifted down to its value.
- */
-static oca_key_source_t input_key_source(const uint8_t *body)
-{
-    uint16_t control = oca_le_u16(body + OCA_OFF_PAYLOAD_ENCRYPTION_CONTROL);
-    return (oca_key_source_t)((control & OCA_ENCRYPTION_INPUT_KEY_SOURCE_MASK)
-                              >> OCA_ENCRYPTION_INPUT_KEY_SOURCE_SHIFT);
-}
-
-/**
  * @brief Resolve where the payload's input key comes from.
  *
  * The source must be one this build enables. For the pre-shared source,
  * encryption_shared_secret_select must also name a slot the format defines.
  * Other sources do not read that field.
  *
- * @param[in] body  Manifest body.
+ * Each field is read once, and the two outputs are the values that passed the
+ * checks. A caller that builds a decryption input fills it from them and does
+ * not read the manifest again, where a fault or another bus master may have
+ * changed a field since its check. Both outputs are set to zero first, a value
+ * the format reserves for each, and are filled only on OCA_OK. A caller that
+ * goes on after a refusal then hands its callback nothing the callback has a
+ * case for.
+ *
+ * @param[in]  body               Manifest body.
+ * @param[out] out_source         Receives the checked input_key_source.
+ * @param[out] out_secret_select  Receives the checked slot of a pre-shared
+ *                                source, and zero for a source that selects
+ *                                no slot.
  * @retval OCA_OK                          The source is enabled, and any slot
  *                                         it selects is defined.
  * @retval OCA_FAIL_ALGORITHM_NOT_ENABLED  The format defines the source; this
@@ -559,15 +555,32 @@ static oca_key_source_t input_key_source(const uint8_t *body)
  *                                         the format reserves.
  * @return One of the codes above.
  */
-static oca_result_t input_key_status(const uint8_t *body)
+static oca_result_t input_key_status(const uint8_t *body,
+                                     oca_key_source_t *out_source,
+                                     uint16_t *out_secret_select)
 {
-    const oca_key_source_t source = input_key_source(body);
-    const oca_result_t status = oca_key_source_status(source);
-    if (status == OCA_OK && source == OCA_KEY_SOURCE_PRESHARED) {
-        return oca_secret_select_status(
-            oca_le_u16(body + OCA_OFF_ENCRYPTION_SHARED_SECRET_SELECT));
+    *out_source        = 0u;
+    *out_secret_select = 0u;
+
+    const uint16_t control = oca_le_u16(body + OCA_OFF_PAYLOAD_ENCRYPTION_CONTROL);
+    const oca_key_source_t source = (oca_key_source_t)(
+        (control & OCA_ENCRYPTION_INPUT_KEY_SOURCE_MASK)
+        >> OCA_ENCRYPTION_INPUT_KEY_SOURCE_SHIFT);
+    oca_result_t status = oca_key_source_status(source);
+    if (status != OCA_OK) {
+        return status;
     }
-    return status;
+    uint16_t secret_select = 0u;
+    if (source == OCA_KEY_SOURCE_PRESHARED) {
+        secret_select = oca_le_u16(body + OCA_OFF_ENCRYPTION_SHARED_SECRET_SELECT);
+        status = oca_secret_select_status(secret_select);
+        if (status != OCA_OK) {
+            return status;
+        }
+    }
+    *out_source        = source;
+    *out_secret_select = secret_select;
+    return OCA_OK;
 }
 
 #if !OCA_CFG_SECURE_BOOT_DISABLED
@@ -664,7 +677,9 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     if (cipher == 0) {
         return r;
     }
-    r = input_key_status(body);
+    oca_key_source_t key_source = 0u;
+    uint16_t secret_select = 0u;
+    r = input_key_status(body, &key_source, &secret_select);
     if (r != OCA_OK) {
         return r;
     }
@@ -686,7 +701,8 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     }
     const uint8_t *plaintext = 0;
     size_t plaintext_len = 0u;
-    /* Every algorithm the callback reads is the value resolved above. */
+    /* The cipher, the KDF, the key source and the slot are the values resolved
+     * above. None is read from the manifest again. */
     oca_decrypt_input_t in;
     in.ciphertext     = ciphertext;
     in.ciphertext_len = (size_t)cipher_len;
@@ -694,8 +710,8 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     in.kdf_input      = body + OCA_OFF_ENCRYPTION_KDF_INPUT;
     in.cipher         = enc_type;
     in.kdf            = kdf;
-    in.key_source     = input_key_source(body);
-    in.secret_select  = oca_le_u16(body + OCA_OFF_ENCRYPTION_SHARED_SECRET_SELECT);
+    in.key_source     = key_source;
+    in.secret_select  = secret_select;
     r = cb->decrypt_payload(&in, &plaintext, &plaintext_len);
     /* Codes that name a specific cause pass through by name; everything else
      * collapses to OCA_FAIL_DECRYPT. Anything a caller must be able to tell
@@ -777,7 +793,9 @@ static oca_result_t check_payload_algorithms(const uint8_t *body, bool encrypted
     if (oca_cipher_algorithm(body[OCA_OFF_ENCRYPTION_TYPE], &status) == 0) {
         return status;
     }
-    status = input_key_status(body);
+    oca_key_source_t key_source;
+    uint16_t secret_select;
+    status = input_key_status(body, &key_source, &secret_select);
     if (status != OCA_OK) {
         return status;
     }
