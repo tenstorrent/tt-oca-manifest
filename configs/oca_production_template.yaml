@@ -112,6 +112,11 @@ signature_cohort_enforce: 0x01
 # WARNING: setting BOTH group codes while secure boot is enforced leaves the
 # device permanently unable to verify any manifest. Make the surviving cohort
 # mandatory via signature_cohort_enforce before revoking the group it replaces.
+#
+# The manifest that carries a group code still declares a signature of that
+# group, because a device that demands both cohorts accepts nothing less. Once
+# the code is stored the device skips that signature and verifies the other,
+# so the same manifest keeps booting.
 signature_class_revoke: 0x00
 
 # Omit `timestamp` to stamp the build time. Pin it only when you need the output

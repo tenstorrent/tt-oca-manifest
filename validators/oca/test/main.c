@@ -111,6 +111,10 @@ static const char *reason_for(oca_result_t r)
         case OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED:
             return "a signature this manifest relies on uses an algorithm the "
                    "device has disabled (see --signature-class-revoke)";
+        case OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE:
+            return "every signature this manifest declares is in a signature "
+                   "group the device has disabled, so none is left to verify "
+                   "(see --signature-class-revoke)";
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:
             return "manifest names an algorithm or encoding this build's "
                    "configuration does not enable";

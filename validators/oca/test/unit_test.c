@@ -24,6 +24,7 @@
 #include "oca_layout_classic.h"
 #include "oca_layout_pqc.h"   /* PQC body size, for the cross-variant checks */
 #include "parser.h"
+#include "secure_boot.h"
 #include "unit_helpers.h"
 
 /* What a test's fixtures need the build configuration to enable, for
@@ -373,6 +374,8 @@ static const oca_validation_context_t g_authorized_secure = {
     .secure_boot_key_authorized_classic  = OCA_SECURE_TRUE,
     .secure_boot_key_authorized_pqc      = OCA_SECURE_FALSE,
     .secure_boot_posture_met             = OCA_SECURE_TRUE,
+    .secure_boot_skip_classic            = OCA_SECURE_FALSE,
+    .secure_boot_skip_pqc                = OCA_SECURE_FALSE,
     .secure_boot_authenticated           = OCA_SECURE_FALSE,
     .secure_boot_device_disabled         = OCA_SECURE_FALSE
 };
@@ -9923,10 +9926,10 @@ TEST(test_an_undefined_signature_type_is_refused_by_the_posture_check)
 TEST(test_only_an_intact_group_code_disables_its_group)
 {
     ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_PQC_GROUP, 0u),
-                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
     ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_PQC_GROUP, 0u), OCA_OK);
     ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_CLASSICAL_GROUP, 0u),
-                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
     ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_CLASSICAL_GROUP, 0u), OCA_OK);
     ASSERT_EQ_INT(posture_for_pqc(0x05u, 0x8Cull << 32, 0u), OCA_OK);
     ASSERT_EQ_INT(posture_for_pqc(0x03u, 0x4Aull << 8, 0u), OCA_OK);
@@ -9952,12 +9955,12 @@ TEST(test_the_root_cohort_demands_its_signature_classes)
 }
 
 /* A wholly disabled group withdraws the device's demand for that cohort, and
- * the algorithm revocation still refuses a manifest that relies on it. */
+ * a manifest whose only signature is in that group is still refused. */
 TEST(test_a_disabled_group_withdraws_its_cohort_demand)
 {
     ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_PQC_GROUP, COHORT_ROOT_PQC), OCA_OK);
     ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_PQC_GROUP, COHORT_ROOT_PQC),
-                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
     ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_CLASSICAL_GROUP, COHORT_ROOT_CLASSICAL),
                   OCA_OK);
     /* Every per-algorithm bit without the group code is not a group disable:
@@ -10142,6 +10145,730 @@ TEST(test_validation_applies_the_posture_before_any_key_is_used)
     ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, &ctx),
                   OCA_FAIL_SIGNATURE_COHORT_REQUIRED);
     ASSERT_EQ_INT(g_fx.sig_calls, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* Signatures of a group the device has disabled                      */
+/* ------------------------------------------------------------------ */
+
+/* Each group code as the device stores it, with the class it skips and the
+ * class it leaves to verify. */
+static const struct {
+    uint64_t            code;
+    oca_key_algorithm_t skipped;
+    oca_key_algorithm_t verified;
+} GROUP_CASES[] = {
+    { 0xCAull << 8,  OCA_KEY_ALGO_CLASSIC, OCA_KEY_ALGO_PQC },
+    { 0xACull << 32, OCA_KEY_ALGO_PQC,     OCA_KEY_ALGO_CLASSIC },
+};
+#define GROUP_CASE_COUNT (sizeof GROUP_CASES / sizeof GROUP_CASES[0])
+
+/* Which family an authorization callback refuses; see authorize_all_but_cb. */
+static oca_key_algorithm_t g_authorize_refused_algo;
+
+/* Authorizes every key but those of one family. */
+static oca_result_t authorize_all_but_cb(const oca_crypto_blob_t *public_key,
+                                         const uint8_t select[16])
+{
+    (void)select;
+    g_authorize_calls++;
+    return (public_key->key_algorithm == g_authorize_refused_algo)
+           ? OCA_FAIL_ROOT_KEY_UNAUTHORIZED : OCA_OK;
+}
+
+/* A callback table for the hand-composed signature sequence: every key is
+ * authorized, and the verifier records which class each call was for. */
+static void build_skip_cb(oca_callbacks_t *cb)
+{
+    memset(cb, 0, sizeof *cb);
+    cb->is_key_authorized = authorize_any_cb;
+    cb->verify_signature  = verify_capture_cb;
+    wire_posture(cb);
+}
+
+/* The determination, the posture check, key authorization and the signature
+ * check, composed by hand on `buf`. Returns the first refusal, or the
+ * signature check's verdict. */
+static oca_result_t signature_verdict(const uint8_t *buf, const oca_callbacks_t *cb,
+                                      oca_validation_context_t *ctx)
+{
+    oca_validation_context_init(ctx);
+    oca_result_t r = oca_determine_secure_boot(buf, cb, ctx);
+    if (r == OCA_OK) {
+        r = oca_check_signature_posture(buf, cb, ctx);
+    }
+    if (r == OCA_OK) {
+        r = oca_check_root_key_authorized(buf, cb, ctx);
+    }
+    if (r == OCA_OK) {
+        r = oca_check_signature(buf, cb, ctx);
+    }
+    return r;
+}
+
+/* The same sequence, with the device reporting `at_posture` as its class
+ * revocation to the posture check and `at_signature` to the signature check. */
+static oca_result_t signature_verdict_across(const uint8_t *buf, uint64_t at_posture,
+                                             uint64_t at_signature,
+                                             oca_validation_context_t *ctx)
+{
+    test_fixture_reset();
+    g_verify_fail_enabled = false;
+    set_posture_register(g_fx.class_revoke, at_posture);
+    oca_callbacks_t cb;
+    build_skip_cb(&cb);
+    oca_validation_context_init(ctx);
+    oca_result_t r = oca_determine_secure_boot(buf, &cb, ctx);
+    if (r == OCA_OK) {
+        r = oca_check_signature_posture(buf, &cb, ctx);
+    }
+    if (r == OCA_OK) {
+        r = oca_check_root_key_authorized(buf, &cb, ctx);
+    }
+    if (r != OCA_OK) {
+        return r;
+    }
+    set_posture_register(g_fx.class_revoke, at_signature);
+    return oca_check_signature(buf, &cb, ctx);
+}
+
+/* The context's skip record for one class. */
+static oca_secure_bool_t skip_record(const oca_validation_context_t *ctx,
+                                     oca_key_algorithm_t algo)
+{
+    return (algo == OCA_KEY_ALGO_PQC) ? ctx->secure_boot_skip_pqc
+                                      : ctx->secure_boot_skip_classic;
+}
+
+/* A hybrid manifest on a device that has disabled one group is verified by
+ * the other group's signature alone. The disabled group's signature is
+ * recorded as skipped and never reaches the verifier. */
+TEST(test_a_disabled_group_skips_its_declared_signature)
+{
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, 0x07u);
+        test_fixture_reset();
+        g_verify_fail_enabled = false;
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        oca_validation_context_t ctx;
+
+        ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(g_fx.sig_calls, 1);
+        ASSERT_TRUE(g_verify_algo[0] == GROUP_CASES[i].verified);
+        ASSERT_TRUE(ctx.secure_boot_authenticated == OCA_SECURE_TRUE);
+        ASSERT_TRUE(skip_record(&ctx, GROUP_CASES[i].skipped) == OCA_SECURE_TRUE);
+        ASSERT_TRUE(skip_record(&ctx, GROUP_CASES[i].verified) == OCA_SECURE_FALSE);
+    }
+}
+
+/* A verifier that would fail the skipped signature is never asked, so the
+ * manifest passes. One that fails the remaining signature fails the manifest,
+ * and nothing is authenticated. */
+TEST(test_the_remaining_signature_decides_a_manifest_with_a_skipped_one)
+{
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, 0x07u);
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        oca_validation_context_t ctx;
+
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        g_verify_fail_enabled = true;
+        g_verify_fail_algo = GROUP_CASES[i].skipped;
+        ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_OK);
+        ASSERT_TRUE(ctx.secure_boot_authenticated == OCA_SECURE_TRUE);
+
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        g_verify_fail_algo = GROUP_CASES[i].verified;
+        ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_FAIL_SIGNATURE);
+        ASSERT_EQ_INT(g_fx.sig_calls, 1);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+    g_verify_fail_enabled = false;
+}
+
+/* Skipping never leaves a manifest unauthenticated. One whose every declared
+ * signature belongs to a disabled group is refused, in either variant, and so
+ * is every manifest once both groups are disabled. The refusal has its own
+ * code, whether or not class bits are set beside the group codes. */
+TEST(test_a_manifest_left_with_no_signature_to_verify_is_refused)
+{
+    const uint64_t both = REVOKE_CLASSICAL_GROUP | REVOKE_PQC_GROUP;
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_CLASSICAL_GROUP, 0u), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_PQC_GROUP, 0u), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_CLASSICAL_GROUP, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_PQC_GROUP, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_EQ_INT(posture_for_classic(OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256,
+                                      REVOKE_CLASSICAL_GROUP, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, both, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_EQ_INT(posture_for_pqc(0x03u, both, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_EQ_INT(posture_for_pqc(0x05u, both, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, both | REVOKE_RSA_3072 | REVOKE_ML_DSA_87, 0u),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+}
+
+/* The code for nothing left to verify is kept for a disabled group. A class
+ * disabled by its own bit is reported as a revoked algorithm, as is every
+ * class bit of a group without its code, and the class bit of the signature
+ * that a disabled group leaves to verify. */
+TEST(test_a_class_disabled_by_its_own_bit_is_not_reported_as_nothing_left)
+{
+    ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_RSA_3072, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_ML_DSA_87, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_CLASSICAL_BITS, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_PQC_BITS, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_RSA_3072 | REVOKE_ML_DSA_87, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_CLASSICAL_GROUP | REVOKE_ML_DSA_87, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_PQC_GROUP | REVOKE_RSA_3072, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+}
+
+/* The composed pipeline refuses a manifest with nothing left to verify at the
+ * posture check, before any key is authorized or used. */
+TEST(test_validation_refuses_a_manifest_with_nothing_left_before_any_key_is_used)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    static const struct { uint8_t control; uint64_t revoke; } nothing_left[] = {
+        { 0x07u, (0xCAull << 8) | (0xACull << 32) },
+        { 0x03u, 0xCAull << 8 },
+        { 0x05u, 0xACull << 32 },
+    };
+    for (unsigned i = 0u; i < sizeof nothing_left / sizeof nothing_left[0]; ++i) {
+        build_secure_pqc_manifest(buf, nothing_left[i].control);
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, nothing_left[i].revoke);
+        g_authorize_calls = 0;
+        oca_callbacks_t cb;
+        build_devstate_cb(&cb, buf);
+        g_fx.manifest_hash_off = OCA_PQC_OFF_MANIFEST_HASH;
+        oca_validation_context_t ctx;
+        oca_validation_context_init(&ctx);
+        ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, &ctx),
+                      OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+        ASSERT_EQ_INT(g_authorize_calls, 0);
+        ASSERT_EQ_INT(g_fx.sig_calls, 0);
+        ASSERT_TRUE(ctx.secure_boot_posture_met != OCA_SECURE_TRUE);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+}
+
+/* Only the intact group code skips. A class disabled by its own bit refuses a
+ * hybrid manifest, the code skips whether or not that bit is set beside it,
+ * and it excuses nothing in the other group. */
+TEST(test_only_an_intact_group_code_skips_a_signature)
+{
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_RSA_3072, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_ML_DSA_87, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_CLASSICAL_BITS, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_CLASSICAL_GROUP | REVOKE_RSA_3072, 0u),
+                  OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_PQC_GROUP | REVOKE_ML_DSA_87, 0u), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_CLASSICAL_GROUP | REVOKE_ML_DSA_87, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_PQC_GROUP | REVOKE_RSA_3072, 0u),
+                  OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED);
+}
+
+/* A fragment of each group code, which can accumulate by OR, skips nothing:
+ * both signatures are verified and neither class is recorded as skipped. */
+TEST(test_a_fragment_of_a_group_code_skips_nothing)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    test_fixture_reset();
+    g_verify_fail_enabled = false;
+    set_posture_register(g_fx.class_revoke, (0x4Aull << 8) | (0x8Cull << 32));
+    oca_callbacks_t cb;
+    build_skip_cb(&cb);
+    oca_validation_context_t ctx;
+
+    ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 2);
+    ASSERT_TRUE(ctx.secure_boot_skip_classic == OCA_SECURE_FALSE);
+    ASSERT_TRUE(ctx.secure_boot_skip_pqc == OCA_SECURE_FALSE);
+}
+
+/* A signature that will be skipped is still held to the format: a type the
+ * format does not define is refused as reserved, in a disabled group too. */
+TEST(test_a_skipped_signatures_type_must_still_be_defined)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    buf[OCA_OFF_SIGNATURE_TYPE] = 0x08u;
+    ASSERT_EQ_INT(posture_verdict(buf, REVOKE_CLASSICAL_GROUP, 0u),
+                  OCA_FAIL_ALGORITHM_RESERVED);
+    build_secure_pqc_manifest(buf, 0x07u);
+    buf[OCA_PQC_OFF_SIGNATURE_TYPE] = 0x34u;
+    ASSERT_EQ_INT(posture_verdict(buf, REVOKE_PQC_GROUP, 0u), OCA_FAIL_ALGORITHM_RESERVED);
+}
+
+/* A disabled group withdraws its cohort demand and its signature is skipped,
+ * so a device that demands both groups accepts a hybrid manifest once either
+ * group is disabled. The demand for the group that remains still stands. */
+TEST(test_a_device_that_demands_both_groups_accepts_a_hybrid_after_one_is_disabled)
+{
+    const uint64_t both = COHORT_ROOT_CLASSICAL | COHORT_ROOT_PQC;
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_CLASSICAL_GROUP, both), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x07u, REVOKE_PQC_GROUP, both), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x05u, REVOKE_CLASSICAL_GROUP, both), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_PQC_GROUP, both), OCA_OK);
+    ASSERT_EQ_INT(posture_for_pqc(0x03u, REVOKE_CLASSICAL_GROUP, both),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+}
+
+/* Skipping removes the signature verification and nothing else. The key of a
+ * skipped signature must still be one the device authorizes, and one that
+ * neither the device nor the manifest's own bitmap revokes. */
+TEST(test_the_key_of_a_skipped_signature_is_still_checked)
+{
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, 0x07u);
+        oca_callbacks_t cb;
+        oca_validation_context_t ctx;
+
+        test_fixture_reset();
+        g_verify_fail_enabled = false;
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        build_skip_cb(&cb);
+        cb.is_key_authorized = authorize_all_but_cb;
+        g_authorize_refused_algo = GROUP_CASES[i].skipped;
+        ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_FAIL_ROOT_KEY_UNAUTHORIZED);
+        ASSERT_EQ_INT(g_fx.sig_calls, 0);
+
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        dev_revoke_state(GROUP_CASES[i].skipped)[0] = 0x01u;   /* slot 0, the selected key */
+        build_devstate_cb(&cb, buf);
+        g_fx.manifest_hash_off = OCA_PQC_OFF_MANIFEST_HASH;
+        oca_validation_context_init(&ctx);
+        ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, &ctx),
+                      OCA_FAIL_ROOT_KEY_REVOKED);
+        ASSERT_EQ_INT(g_fx.sig_calls, 0);
+
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        if (GROUP_CASES[i].skipped == OCA_KEY_ALGO_PQC) {
+            set_pqc_revoke_bit(buf, 0);
+        } else {
+            set_revoke_bit(buf, 0);
+        }
+        build_devstate_cb(&cb, buf);
+        g_fx.manifest_hash_off = OCA_PQC_OFF_MANIFEST_HASH;
+        oca_validation_context_init(&ctx);
+        ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, &ctx),
+                      OCA_FAIL_ROOT_KEY_REVOKED);
+        ASSERT_EQ_INT(g_fx.sig_calls, 0);
+    }
+}
+
+/* A hand-composed sequence cannot leave out the key checks of a skipped
+ * signature: the signature check refuses while that class's key is not
+ * vouched for, though it would not have used the key. */
+TEST(test_the_signature_check_needs_the_key_of_a_skipped_class_authorized)
+{
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, 0x07u);
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        oca_validation_context_t ctx;
+        oca_validation_context_init(&ctx);
+        ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &ctx), OCA_OK);
+        /* No authorization ran. Vouch by hand for the class that verifies only. */
+        if (GROUP_CASES[i].verified == OCA_KEY_ALGO_PQC) {
+            ctx.secure_boot_key_authorized_pqc = OCA_SECURE_TRUE;
+        } else {
+            ctx.secure_boot_key_authorized_classic = OCA_SECURE_TRUE;
+        }
+        ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_ROOT_KEY_UNAUTHORIZED);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+}
+
+/* The signature check acts on a skip only while the device still reports that
+ * group, and no other, disabled. A device that reports a group disabled only
+ * after the posture check costs nothing: every declared signature is still
+ * verified. */
+TEST(test_a_skip_the_device_no_longer_agrees_with_is_refused)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    oca_validation_context_t ctx;
+    static const struct { uint64_t at_posture; uint64_t at_signature; } changed[] = {
+        { 0xCAull << 8,  0u },
+        { 0xACull << 32, 0u },
+        { 0xCAull << 8,  0xACull << 32 },
+        { 0xCAull << 8,  (0xCAull << 8) | (0xACull << 32) },
+        { 0xACull << 32, (0xCAull << 8) | (0xACull << 32) },
+        { 0xCAull << 8,  0x4Aull << 8 },
+    };
+    for (unsigned i = 0u; i < sizeof changed / sizeof changed[0]; ++i) {
+        ASSERT_EQ_INT(signature_verdict_across(buf, changed[i].at_posture,
+                                               changed[i].at_signature, &ctx),
+                      OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
+        ASSERT_EQ_INT(g_fx.sig_calls, 0);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+
+    ASSERT_EQ_INT(signature_verdict_across(buf, 0u, REVOKE_CLASSICAL_GROUP, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 2);
+}
+
+/* One corrupted context word does not skip a signature. A record forced to
+ * "skipped" on a device that has disabled nothing is refused, and so is a
+ * record that holds neither pattern. A record cleared to "not skipped" has
+ * the signature verified. */
+TEST(test_a_corrupted_skip_record_never_skips_a_signature)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    oca_callbacks_t cb;
+    build_skip_cb(&cb);
+    oca_validation_context_t settled;
+    oca_validation_context_t ctx;
+
+    test_fixture_reset();
+    g_verify_fail_enabled = false;
+    oca_validation_context_init(&settled);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_root_key_authorized(buf, &cb, &settled), OCA_OK);
+
+    static const oca_secure_bool_t forged[] = { OCA_SECURE_TRUE, 0u, 1u };
+    for (unsigned i = 0u; i < sizeof forged / sizeof forged[0]; ++i) {
+        ctx = settled;
+        ctx.secure_boot_skip_classic = forged[i];
+        ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx),
+                      OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
+        ctx = settled;
+        ctx.secure_boot_skip_pqc = forged[i];
+        ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx),
+                      OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
+        ASSERT_EQ_INT(g_fx.sig_calls, 0);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+
+    set_posture_register(g_fx.class_revoke, REVOKE_CLASSICAL_GROUP);
+    oca_validation_context_init(&settled);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_root_key_authorized(buf, &cb, &settled), OCA_OK);
+    ctx = settled;
+    ctx.secure_boot_skip_classic = 0u;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
+    ASSERT_EQ_INT(g_fx.sig_calls, 0);
+    ctx = settled;
+    ctx.secure_boot_skip_classic = OCA_SECURE_FALSE;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 2);
+}
+
+/* What verify_then_rewrite_skip_cb writes into a context's skip record: the
+ * context, which class's verification it waits for, which class's record it
+ * rewrites, and the value. */
+static oca_validation_context_t *g_rewrite_ctx;
+static oca_key_algorithm_t       g_rewrite_during;
+static oca_key_algorithm_t       g_rewrite_record;
+static oca_secure_bool_t         g_rewrite_value;
+
+/* A verifier that rewrites one skip record while it verifies one class. It
+ * stands in for a fault that lands on the context after the signature check
+ * has confirmed the record against the device. */
+static oca_result_t verify_then_rewrite_skip_cb(const oca_crypto_blob_t *sig,
+                                                const oca_crypto_blob_t *pk,
+                                                const oca_signed_message_t *message)
+{
+    oca_result_t r = verify_capture_cb(sig, pk, message);
+    if (sig->key_algorithm == g_rewrite_during) {
+        if (g_rewrite_record == OCA_KEY_ALGO_PQC) {
+            g_rewrite_ctx->secure_boot_skip_pqc = g_rewrite_value;
+        } else {
+            g_rewrite_ctx->secure_boot_skip_classic = g_rewrite_value;
+        }
+    }
+    return r;
+}
+
+/* The record alone never leaves a signature unverified. On a device that has
+ * disabled nothing, a PQC record set to "skipped" after the signature check
+ * confirmed it does not stop the PQC signature being verified: a bad one is
+ * still caught. The manifest is refused either way, because the record no
+ * longer matches what the device confirmed. */
+TEST(test_a_skip_record_set_during_the_check_does_not_skip_a_signature)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+    g_rewrite_ctx    = &ctx;
+    g_rewrite_during = OCA_KEY_ALGO_CLASSIC;
+    g_rewrite_record = OCA_KEY_ALGO_PQC;
+    g_rewrite_value  = OCA_SECURE_TRUE;
+
+    test_fixture_reset();
+    g_verify_fail_enabled = false;
+    build_skip_cb(&cb);
+    cb.verify_signature = verify_then_rewrite_skip_cb;
+    ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_FAIL_SIGNATURE);
+    ASSERT_EQ_INT(g_fx.sig_calls, 2);
+    ASSERT_TRUE(g_verify_algo[1] == OCA_KEY_ALGO_PQC);
+    ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+
+    test_fixture_reset();
+    g_verify_fail_enabled = true;
+    g_verify_fail_algo = OCA_KEY_ALGO_PQC;
+    ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_FAIL_SIGNATURE);
+    ASSERT_EQ_INT(g_fx.sig_calls, 2);
+    ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    g_verify_fail_enabled = false;
+}
+
+/* The verdict holds the record to what the device confirmed. With one group
+ * disabled, a record of the skipped class that changes while the remaining
+ * signature is verified refuses the manifest, whatever it changes to. */
+TEST(test_a_skip_record_changed_during_the_check_is_refused)
+{
+    static const oca_secure_bool_t changed[] = { OCA_SECURE_FALSE, 0u, 1u, 0xFFFFFFFFu };
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        for (unsigned j = 0u; j < sizeof changed / sizeof changed[0]; ++j) {
+            static uint8_t buf[OCA_PQC_BODY_SIZE];
+            build_secure_pqc_manifest(buf, 0x07u);
+            oca_callbacks_t cb;
+            oca_validation_context_t ctx;
+            g_rewrite_ctx    = &ctx;
+            g_rewrite_during = GROUP_CASES[i].verified;
+            g_rewrite_record = GROUP_CASES[i].skipped;
+            g_rewrite_value  = changed[j];
+
+            test_fixture_reset();
+            g_verify_fail_enabled = false;
+            set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+            build_skip_cb(&cb);
+            cb.verify_signature = verify_then_rewrite_skip_cb;
+            ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_FAIL_SIGNATURE);
+            ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+        }
+    }
+}
+
+/* The check of this evidence compiles out with secure boot. */
+#if CFG_SECURE_BOOT
+/* Three things say a class's signature may go unverified: the context's
+ * record, the signature check's confirmed word, and the device's group code
+ * byte. They agree in two states only. Neither word says skipped; or both do,
+ * the class is declared and the byte is the group's intact code. Every other
+ * combination is a mismatch, a word that holds neither pattern included. */
+TEST(test_skip_evidence_agrees_in_its_two_sound_states_only)
+{
+    static const oca_secure_bool_t words[] = {
+        OCA_SECURE_TRUE, OCA_SECURE_FALSE, 0u, 1u, 0xFFFFFFFFu,
+        OCA_SECURE_TRUE ^ 1u, OCA_SECURE_FALSE ^ 0x80000000u,
+    };
+    static const uint8_t bytes[] = { 0x00u, 0xCAu, 0xACu, 0xCBu, 0x4Au, 0xFFu };
+    static const uint8_t codes[] = {
+        OCA_CLASS_REVOKE_CLASSIC_GROUP_CODE, OCA_CLASS_REVOKE_PQC_GROUP_CODE,
+    };
+    const unsigned word_count = sizeof words / sizeof words[0];
+    const unsigned byte_count = sizeof bytes / sizeof bytes[0];
+    unsigned sound_states = 0u;
+    unsigned wrong = 0u;
+    for (unsigned d = 0u; d < word_count; ++d) {
+        for (unsigned r = 0u; r < word_count; ++r) {
+            for (unsigned c = 0u; c < word_count; ++c) {
+                for (unsigned b = 0u; b < byte_count; ++b) {
+                    for (unsigned k = 0u; k < sizeof codes / sizeof codes[0]; ++k) {
+                        const int not_skipped = words[r] == OCA_SECURE_FALSE
+                                                && words[c] == OCA_SECURE_FALSE;
+                        const int skipped = words[r] == OCA_SECURE_TRUE
+                                            && words[c] == OCA_SECURE_TRUE
+                                            && words[d] == OCA_SECURE_TRUE
+                                            && bytes[b] == codes[k];
+                        const int agrees = oca_skip_evidence_mismatch(
+                            words[d], words[r], words[c], bytes[b], codes[k]) == 0u;
+                        sound_states += (not_skipped || skipped) ? 1u : 0u;
+                        wrong += (agrees != (not_skipped || skipped)) ? 1u : 0u;
+                    }
+                }
+            }
+        }
+    }
+    ASSERT_EQ_INT(wrong, 0);
+    /* Not skipped: every declared word, byte and code. Skipped: one byte for
+     * each code. */
+    ASSERT_EQ_INT(sound_states, word_count * byte_count * 2u + 2u);
+}
+#endif /* CFG_SECURE_BOOT */
+
+/* Acting on a skip takes a second read of the device's class revocation, and
+ * fails closed without one. A reader that reports success without writing
+ * disables no group, so the skip is refused. With nothing skipped the reader
+ * is not needed. */
+TEST(test_acting_on_a_skip_reads_the_class_revocation_again)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    oca_callbacks_t cb;
+    build_skip_cb(&cb);
+    oca_validation_context_t settled;
+    oca_validation_context_t ctx;
+
+    test_fixture_reset();
+    g_verify_fail_enabled = false;
+    set_posture_register(g_fx.class_revoke, REVOKE_CLASSICAL_GROUP);
+    oca_validation_context_init(&settled);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_root_key_authorized(buf, &cb, &settled), OCA_OK);
+
+    ctx = settled;
+    cb.get_signature_class_revoke = NULL;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_CALLBACK_UNAVAILABLE);
+    ctx = settled;
+    cb.get_signature_class_revoke = posture_read_failing;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_CALLBACK_UNAVAILABLE);
+    ctx = settled;
+    cb.get_signature_class_revoke = posture_read_writing_nothing;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
+    ASSERT_EQ_INT(g_fx.sig_calls, 0);
+    ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+
+    test_fixture_reset();
+    build_skip_cb(&cb);
+    oca_validation_context_init(&settled);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(oca_check_root_key_authorized(buf, &cb, &settled), OCA_OK);
+    cb.get_signature_class_revoke = NULL;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &settled), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 2);
+}
+
+/* The skip record reports the latest posture check. A check that refuses,
+ * whether at the posture or before it reads one, withdraws an earlier
+ * record. */
+TEST(test_a_refused_posture_check_withdraws_an_earlier_skip_record)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    test_fixture_reset();
+    set_posture_register(g_fx.class_revoke, REVOKE_CLASSICAL_GROUP);
+    oca_callbacks_t cb;
+    build_devstate_cb(&cb, buf);
+    oca_validation_context_t ctx;
+    oca_validation_context_init(&ctx);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(ctx.secure_boot_skip_classic == OCA_SECURE_TRUE);
+
+    set_posture_register(g_fx.class_revoke, REVOKE_CLASSICAL_GROUP | REVOKE_PQC_GROUP);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &ctx),
+                  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE);
+    ASSERT_TRUE(ctx.secure_boot_skip_classic != OCA_SECURE_TRUE);
+    ASSERT_TRUE(ctx.secure_boot_skip_pqc != OCA_SECURE_TRUE);
+    ASSERT_TRUE(ctx.secure_boot_posture_met != OCA_SECURE_TRUE);
+
+    set_posture_register(g_fx.class_revoke, REVOKE_CLASSICAL_GROUP);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(ctx.secure_boot_skip_classic == OCA_SECURE_TRUE);
+    ctx.secure_boot_enabled = OCA_SECURE_FALSE;
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &ctx),
+                  OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
+    ASSERT_TRUE(ctx.secure_boot_skip_classic != OCA_SECURE_TRUE);
+}
+
+/* The manifest that retires a group stays bootable. A device that demands
+ * both groups accepts it on both signatures and stores its group code.
+ * Presented again, the same manifest is accepted on the remaining signature,
+ * and committing it again changes nothing. */
+TEST(test_a_manifest_that_retires_a_group_boots_again_once_its_code_is_stored)
+{
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, 0x07u);
+        toc_put_u64(buf + OCA_OFF_SIGNATURE_CLASS_REVOKE, GROUP_CASES[i].code);
+        uint8_t stored[8];
+        set_posture_register(stored, GROUP_CASES[i].code);
+
+        test_fixture_reset();
+        g_verify_fail_enabled = false;
+        set_posture_register(g_fx.cohort, COHORT_ROOT_CLASSICAL | COHORT_ROOT_PQC);
+        oca_callbacks_t cb;
+        build_devstate_cb(&cb, buf);
+        cb.verify_signature = verify_capture_cb;
+        g_fx.manifest_hash_off = OCA_PQC_OFF_MANIFEST_HASH;
+        oca_validation_context_t ctx;
+
+        oca_validation_context_init(&ctx);
+        ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(g_fx.sig_calls, 2);
+        ASSERT_EQ_INT(oca_commit_security_state(buf, &cb, &ctx), OCA_OK);
+        ASSERT_MEM_EQ(g_fx.class_revoke, stored, sizeof stored);
+
+        g_fx.sig_calls = 0;
+        oca_validation_context_init(&ctx);
+        ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(g_fx.sig_calls, 1);
+        ASSERT_TRUE(g_verify_algo[0] == GROUP_CASES[i].verified);
+        ASSERT_TRUE(ctx.secure_boot_authenticated == OCA_SECURE_TRUE);
+        ASSERT_EQ_INT(oca_commit_security_state(buf, &cb, &ctx), OCA_OK);
+        ASSERT_MEM_EQ(g_fx.class_revoke, stored, sizeof stored);
+    }
+}
+
+/* The encryption gate reads the same verdict. With one class skipped, an
+ * encrypted payload is opened by the remaining signature and by nothing
+ * less. */
+TEST(test_a_skipped_signature_leaves_the_encryption_gate_to_the_remaining_one)
+{
+    for (unsigned i = 0u; i < GROUP_CASE_COUNT; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, 0x07u);
+        buf[OCA_OFF_PAYLOAD_ENCRYPTION_CONTROL] = ENCRYPTED_PRESHARED;
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        oca_validation_context_t ctx;
+
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        g_verify_fail_enabled = true;
+        g_verify_fail_algo = GROUP_CASES[i].verified;
+        ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_FAIL_SIGNATURE);
+        ASSERT_EQ_INT(oca_check_payload_encryption_policy(buf, &cb, &ctx),
+                      OCA_FAIL_ENCRYPTION_REQUIRES_SECURE_BOOT);
+        ASSERT_EQ_INT(g_fx.decrypt_calls, 0);
+
+        test_fixture_reset();
+        set_posture_register(g_fx.class_revoke, GROUP_CASES[i].code);
+        g_verify_fail_enabled = false;
+        ASSERT_EQ_INT(signature_verdict(buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(oca_check_payload_encryption_policy(buf, &cb, &ctx), OCA_OK);
+    }
+    g_verify_fail_enabled = false;
 }
 
 /* Payload algorithms are checked from the manifest alone. The hash type is
@@ -10847,6 +11574,48 @@ int main(int argc, char **argv)
                 test_the_signature_check_needs_the_posture_vouching);
     RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
                 test_validation_applies_the_posture_before_any_key_is_used);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_disabled_group_skips_its_declared_signature);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_the_remaining_signature_decides_a_manifest_with_a_skipped_one);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_PQC && CFG_SECURE_BOOT,
+                test_a_manifest_left_with_no_signature_to_verify_is_refused);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT,
+                test_a_class_disabled_by_its_own_bit_is_not_reported_as_nothing_left);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_validation_refuses_a_manifest_with_nothing_left_before_any_key_is_used);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT, test_only_an_intact_group_code_skips_a_signature);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_fragment_of_a_group_code_skips_nothing);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT,
+                test_a_skipped_signatures_type_must_still_be_defined);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT,
+                test_a_device_that_demands_both_groups_accepts_a_hybrid_after_one_is_disabled);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_the_key_of_a_skipped_signature_is_still_checked);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_the_signature_check_needs_the_key_of_a_skipped_class_authorized);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_skip_the_device_no_longer_agrees_with_is_refused);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_corrupted_skip_record_never_skips_a_signature);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_skip_record_set_during_the_check_does_not_skip_a_signature);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_skip_record_changed_during_the_check_is_refused);
+#if CFG_SECURE_BOOT
+    RUN_TEST(test_skip_evidence_agrees_in_its_two_sound_states_only);
+#else
+    NOT_RUN(CFG_SECURE_BOOT, test_skip_evidence_agrees_in_its_two_sound_states_only);
+#endif
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_acting_on_a_skip_reads_the_class_revocation_again);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT,
+                test_a_refused_posture_check_withdraws_an_earlier_skip_record);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_manifest_that_retires_a_group_boots_again_once_its_code_is_stored);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_skipped_signature_leaves_the_encryption_gate_to_the_remaining_one);
     RUN_TEST_IF(CFG_CLASSIC, test_payload_algorithms_are_judged_from_the_manifest_alone);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_validation_refuses_payload_algorithms_before_the_signature);

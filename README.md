@@ -263,7 +263,9 @@ public_key_select_pqc: 0x01         # authorize PQC key slot 0
 ```
 
 A consumer verifies a hybrid manifest as a logical AND: both signatures must
-verify against authorized, unrevoked keys. For a PQC-only manifest, set
+verify against authorized, unrevoked keys. The one exception is a device that has
+disabled a whole signature group with its group code: it skips that group's
+signature and verifies the other. For a PQC-only manifest, set
 `secure_boot_classic: 0` and remove the classical fields; the packer rejects a
 signing field whose class is off, whatever its value — `0`, an empty string or an
 empty YAML value still names the field. With `secure_boot: 0` both classes are
@@ -469,7 +471,11 @@ signature_class_revoke: 0x00        # no algorithm class revoked
   boot that carries it: both take effect from the next boot onward, when the
   validator refuses a manifest verified by a disabled algorithm class, or one whose
   `secure_boot_control` does not enforce a cohort the device demands of the ROOT
-  key. Setting both group codes under enforced secure boot bricks the device.
+  key. A group code works differently from a class bit: a signature in a group the
+  device has disabled is skipped, not refused. The hybrid manifest that delivers a
+  group code therefore keeps booting on its other signature once the code is
+  stored, and a manifest with no signature left to verify is refused. Setting both
+  group codes under enforced secure boot bricks the device.
 - **Device-state updates** — after a successful verification the consumer OR-s the
   manifest's revocations, security-version flags, and signature posture into its
   stored state (bits only ever turn on). The six disable bits in

@@ -3,12 +3,17 @@
 /**
  * @file
  * @brief The device's signature posture, applied at boot: algorithm-class
- * revocation and cohort enforcement.
+ * revocation, group disable and cohort enforcement.
  *
  * Earlier verified manifests OR their signature_class_revoke and
  * signature_cohort_enforce into device state; this is where that state takes
  * effect. The posture fields of the manifest being validated play no part —
  * they govern later boots, once oca_commit_security_state() has folded them in.
+ *
+ * The posture check records each signature it skips because the device has
+ * disabled its group. The confirm of that record and the check of the evidence
+ * for a skip, which the signature check runs, are here too, beside the check
+ * that writes the record.
  */
 
 #include "oca_validator.h"
@@ -67,28 +72,90 @@ static int pqc_revoke_bit(oca_primitive_type_t type)
 }
 
 /**
- * @brief Refuse an enforced class whose algorithm the device has disabled.
+ * @brief Read the device's signature class revocation and say which groups it
+ *        wholly disables.
  *
- * Disabled either by the class's own bit or, for every class of the group, by
- * the group's intact code. A type that maps to no class is refused rather than
- * passed: the posture cannot vouch for an algorithm it cannot name.
+ * A whole group is disabled only by its exact group code. A partly set code
+ * byte, which accumulates by OR, disables nothing.
  *
- * @param[in] bit             The class's signature_class_revoke bit, or -1.
- * @param[in] group_disabled  OCA_SECURE_TRUE when the class's whole group is
- *                            disabled by its intact group code.
- * @param[in] revoke          The device's signature_class_revoke state.
- * @retval OCA_OK                               The algorithm is usable.
- * @retval OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED Its class or group is disabled.
+ * The buffer is filled with ones before the read. A reader that reports
+ * success without writing then leaves every class disabled and no group code
+ * intact, so every enforced class is refused and none is skipped.
+ *
+ * @param[in]  cb             Callback table. cb->get_signature_class_revoke is
+ *                            checked here, where it is called.
+ * @param[out] revoke         Receives the device's register.
+ * @param[out] out_classical  OCA_SECURE_TRUE when the register holds the intact
+ *                            classical group code, OCA_SECURE_FALSE otherwise
+ *                            and on a refusal.
+ * @param[out] out_pqc        The same, for the PQC group code.
+ * @retval OCA_OK                         The register was read.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE  The reader is missing, or failed.
+ */
+static oca_result_t read_class_revoke(
+    const oca_callbacks_t *cb,
+    uint8_t revoke[OCA_LEN_SIGNATURE_CLASS_REVOKE],
+    oca_secure_bool_t *out_classical,
+    oca_secure_bool_t *out_pqc)
+{
+    *out_classical = OCA_SECURE_FALSE;
+    *out_pqc       = OCA_SECURE_FALSE;
+    for (unsigned i = 0u; i < OCA_LEN_SIGNATURE_CLASS_REVOKE; ++i) {
+        revoke[i] = 0xFFu;
+    }
+    if (cb == 0 || cb->get_signature_class_revoke == 0
+        || cb->get_signature_class_revoke(revoke) != OCA_OK) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    *out_classical =
+        (revoke[OCA_CLASS_REVOKE_OFF_CLASSIC_GROUP_CODE] == OCA_CLASS_REVOKE_CLASSIC_GROUP_CODE)
+        ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
+    *out_pqc =
+        (revoke[OCA_CLASS_REVOKE_OFF_PQC_GROUP_CODE] == OCA_CLASS_REVOKE_PQC_GROUP_CODE)
+        ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
+    return OCA_OK;
+}
+
+/**
+ * @brief Decide what the device's class revocation does to one enforced class.
+ *
+ * A class whose whole group is disabled by the group's intact code is skipped:
+ * its signature is not verified, and it is not a reason to refuse. Otherwise a
+ * class disabled by its own bit is refused. The group code is tested first, so
+ * it decides when both are set.
+ *
+ * A type that maps to no class is refused whether or not its group is
+ * disabled: the posture can neither vouch for nor skip an algorithm it cannot
+ * name.
+ *
+ * @param[in]  bit             The class's signature_class_revoke bit, or -1.
+ * @param[in]  group_disabled  OCA_SECURE_TRUE when the class's whole group is
+ *                             disabled by its intact group code.
+ * @param[in]  revoke          The device's signature_class_revoke state.
+ * @param[out] out_skipped     OCA_SECURE_TRUE when the class is skipped,
+ *                             OCA_SECURE_FALSE otherwise and on a refusal.
+ * @retval OCA_OK                               The algorithm is usable, or its
+ *                                              class is skipped.
+ * @retval OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED Its class is disabled and its
+ *                                              group is not.
  * @retval OCA_FAIL_ALGORITHM_RESERVED          The type names no class, which
  *                                              only a reserved value does.
  */
 static oca_result_t check_class_algorithm(
     int bit,
     oca_secure_bool_t group_disabled,
-    const uint8_t revoke[OCA_LEN_SIGNATURE_CLASS_REVOKE])
+    const uint8_t revoke[OCA_LEN_SIGNATURE_CLASS_REVOKE],
+    oca_secure_bool_t *out_skipped)
 {
+    *out_skipped = OCA_SECURE_FALSE;
     if (bit < 0) {
         return OCA_FAIL_ALGORITHM_RESERVED;
+    }
+    /* TRUE is what leaves a signature unverified, so only the exact pattern
+     * skips. A corrupted word reaches the refusal below. */
+    if (group_disabled == OCA_SECURE_TRUE) {
+        *out_skipped = OCA_SECURE_TRUE;
+        return OCA_OK;
     }
     oca_secure_bool_t class_disabled =
         (((revoke[bit / 8] >> (bit % 8)) & 1u) != 0u)
@@ -137,10 +204,12 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
                                          oca_validation_context_t *ctx)
 {
     /* Decided afresh by every call, and withdrawn before anything can refuse:
-     * a vouching an earlier check left in the context must not outlive a
-     * refusal here. */
+     * a vouching or a skip record an earlier check left in the context must
+     * not outlive a refusal here. */
     if (ctx != 0) {
-        ctx->secure_boot_posture_met = OCA_SECURE_FALSE;
+        ctx->secure_boot_posture_met  = OCA_SECURE_FALSE;
+        ctx->secure_boot_skip_classic = OCA_SECURE_FALSE;
+        ctx->secure_boot_skip_pqc     = OCA_SECURE_FALSE;
     }
 #if OCA_CFG_SECURE_BOOT_DISABLED
     return oca_secure_boot_not_built(body, cb, ctx);
@@ -162,47 +231,37 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         return classes;
     }
 
-    /* Pre-filled with every algorithm disabled and every cohort demanded, so
-     * a reader that reports success without writing fails closed. */
+    /* Each of the two group words is consumed three ways: FALSE lets an
+     * algorithm be used, TRUE skips a signature, and TRUE withdraws a cohort
+     * demand. Each consumer matches only the pattern that permits, so a
+     * corrupted word permits none of them. */
     uint8_t revoke[OCA_LEN_SIGNATURE_CLASS_REVOKE];
-    uint8_t cohort[OCA_LEN_SIGNATURE_COHORT_ENFORCE];
-    for (unsigned i = 0u; i < OCA_LEN_SIGNATURE_CLASS_REVOKE; ++i) {
-        revoke[i] = 0xFFu;
+    oca_secure_bool_t classical_disabled;
+    oca_secure_bool_t pqc_disabled;
+    if (read_class_revoke(cb, revoke, &classical_disabled, &pqc_disabled) != OCA_OK) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
+    /* Pre-filled with every cohort demanded, so a reader that reports success
+     * without writing fails closed. Checked again where it is called: the
+     * first reader can change the table. */
+    uint8_t cohort[OCA_LEN_SIGNATURE_COHORT_ENFORCE];
     for (unsigned i = 0u; i < OCA_LEN_SIGNATURE_COHORT_ENFORCE; ++i) {
         cohort[i] = 0xFFu;
     }
-    if (cb->get_signature_class_revoke(revoke) != OCA_OK) {
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
-    }
-    /* Checked again where it is called: the first reader can change the
-     * table. */
     if (cb->get_signature_cohort_enforce == 0
         || cb->get_signature_cohort_enforce(cohort) != OCA_OK) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
 
-    /* A whole group is disabled only by its exact group code; a partially set
-     * code byte, which accumulates by OR, disables nothing. Each word is
-     * consumed in both directions — FALSE lets an algorithm be used, TRUE
-     * withdraws a cohort demand — and each consumer matches only the pattern
-     * that permits, so a corrupted word permits neither. */
-    const uint8_t classic_code = revoke[OCA_CLASS_REVOKE_OFF_CLASSIC_GROUP_CODE];
-    const uint8_t pqc_code     = revoke[OCA_CLASS_REVOKE_OFF_PQC_GROUP_CODE];
-    const oca_secure_bool_t classical_disabled =
-        (classic_code == OCA_CLASS_REVOKE_CLASSIC_GROUP_CODE)
-        ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
-    const oca_secure_bool_t pqc_disabled =
-        (pqc_code == OCA_CLASS_REVOKE_PQC_GROUP_CODE)
-        ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
-
-    /* Algorithm revocation, for each class the manifest is verified by.
-     * Skipped only on an exact OCA_SECURE_FALSE, so a corrupted
-     * enforcement word runs a class's check rather than skipping it. */
+    /* Algorithm revocation, for each class the manifest declares. A class's
+     * check is left out only on an exact OCA_SECURE_FALSE, so a corrupted
+     * enforcement word runs the check. */
+    oca_secure_bool_t skip_classic = OCA_SECURE_FALSE;
+    oca_secure_bool_t skip_pqc     = OCA_SECURE_FALSE;
     if (ctx->secure_boot_enforce_classic != OCA_SECURE_FALSE) {
         oca_result_t r = check_class_algorithm(
             classical_revoke_bit(body[OCA_OFF_SIGNATURE_TYPE]),
-            classical_disabled, revoke);
+            classical_disabled, revoke, &skip_classic);
         if (r != OCA_OK) {
             return r;
         }
@@ -214,10 +273,27 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
             return OCA_FAIL_SIGNATURE_CLASS_CONTROL;
         }
         oca_result_t r = check_class_algorithm(
-            pqc_revoke_bit(body[OCA_PQC_OFF_SIGNATURE_TYPE]), pqc_disabled, revoke);
+            pqc_revoke_bit(body[OCA_PQC_OFF_SIGNATURE_TYPE]), pqc_disabled, revoke,
+            &skip_pqc);
         if (r != OCA_OK) {
             return r;
         }
+    }
+
+    /* A skipped signature is not verified, so one declared class must be left
+     * that is. A class counts only on both exact patterns: enforced, and not
+     * skipped. */
+    oca_secure_bool_t left_to_verify = OCA_SECURE_FALSE;
+    if (ctx->secure_boot_enforce_classic == OCA_SECURE_TRUE
+        && skip_classic == OCA_SECURE_FALSE) {
+        left_to_verify = OCA_SECURE_TRUE;
+    }
+    if (ctx->secure_boot_enforce_pqc == OCA_SECURE_TRUE
+        && skip_pqc == OCA_SECURE_FALSE) {
+        left_to_verify = OCA_SECURE_TRUE;
+    }
+    if (left_to_verify != OCA_SECURE_TRUE) {
+        return OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE;
     }
 
     /* Cohort enforcement, for the ROOT key's signatures: the only entity this
@@ -236,7 +312,83 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         return met;
     }
 
-    ctx->secure_boot_posture_met = OCA_SECURE_TRUE;
+    /* The vouching is written last, so it never stands over a skip record
+     * that is not yet written. */
+    ctx->secure_boot_skip_classic = skip_classic;
+    ctx->secure_boot_skip_pqc     = skip_pqc;
+    ctx->secure_boot_posture_met  = OCA_SECURE_TRUE;
     return OCA_OK;
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 }
+
+#if !OCA_CFG_SECURE_BOOT_DISABLED
+oca_result_t oca_secure_boot_confirm_skips(
+    const oca_callbacks_t *cb,
+    const oca_validation_context_t *ctx,
+    oca_secure_bool_t *out_skip_classic,
+    oca_secure_bool_t *out_skip_pqc,
+    uint8_t out_revoke[OCA_LEN_SIGNATURE_CLASS_REVOKE])
+{
+    *out_skip_classic = OCA_SECURE_FALSE;
+    *out_skip_pqc     = OCA_SECURE_FALSE;
+    for (unsigned i = 0u; i < OCA_LEN_SIGNATURE_CLASS_REVOKE; ++i) {
+        out_revoke[i] = 0xFFu;
+    }
+    if (ctx == 0) {
+        return OCA_FAIL_SECURE_BOOT_STATE_CHANGED;
+    }
+
+    /* With nothing recorded as skipped, every declared class is verified.
+     * That is the defensive path and needs no confirming. Only the exact
+     * FALSE pattern in both words takes it. */
+    if (ctx->secure_boot_skip_classic == OCA_SECURE_FALSE
+        && ctx->secure_boot_skip_pqc == OCA_SECURE_FALSE) {
+        return OCA_OK;
+    }
+
+    oca_secure_bool_t classical_disabled;
+    oca_secure_bool_t pqc_disabled;
+    if (read_class_revoke(cb, out_revoke, &classical_disabled, &pqc_disabled) != OCA_OK) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+
+    /* What the posture check would record from this read: a class is skipped
+     * when the manifest enforces it and the device disables its group. */
+    const oca_secure_bool_t live_classic =
+        (ctx->secure_boot_enforce_classic == OCA_SECURE_TRUE
+         && classical_disabled == OCA_SECURE_TRUE)
+        ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
+    const oca_secure_bool_t live_pqc =
+        (ctx->secure_boot_enforce_pqc == OCA_SECURE_TRUE
+         && pqc_disabled == OCA_SECURE_TRUE)
+        ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
+    if (ctx->secure_boot_skip_classic != live_classic
+        || ctx->secure_boot_skip_pqc != live_pqc) {
+        return OCA_FAIL_SECURE_BOOT_STATE_CHANGED;
+    }
+
+    *out_skip_classic = live_classic;
+    *out_skip_pqc     = live_pqc;
+    return OCA_OK;
+}
+
+uint32_t oca_skip_evidence_mismatch(oca_secure_bool_t declared,
+                                    oca_secure_bool_t recorded,
+                                    oca_secure_bool_t confirmed,
+                                    uint8_t device_code,
+                                    uint8_t group_code)
+{
+    /* The two patterns are complements, so this is all ones when the confirm
+     * says skipped and zero when it says not skipped. */
+    const uint32_t skipped = confirmed ^ OCA_SECURE_FALSE;
+
+    /* Rotating a word by one bit leaves it unchanged only when its bits are
+     * all alike, so this is zero only when `confirmed` holds a pattern. */
+    uint32_t mismatch = skipped ^ ((skipped << 1) | (skipped >> 31));
+    mismatch |= recorded ^ confirmed;
+    /* The last two hold a skipped class only, which the mask selects. */
+    mismatch |= skipped & (declared ^ OCA_SECURE_TRUE);
+    mismatch |= skipped & (uint32_t)(device_code ^ group_code);
+    return mismatch;
+}
+#endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
