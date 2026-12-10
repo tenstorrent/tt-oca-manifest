@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
+# Hybrid OCA-PQC manifest that retires the classical signature group: it carries
+# the classical group code (0xCA) in signature_class_revoke and demands a PQC
+# ROOT signature from then on. It declares both signatures, so a device that
+# demands both groups accepts it, and it stays bootable once the code is
+# stored: the classical signature is then skipped and ML-DSA-87 alone verifies.
+manifest_format: oca-pqc
+manifest_identifier: "PQCRETCL"
+description: "Hybrid PQC fixture retiring the classical group"
+secure_boot: 1
+secure_boot_classic: 1
+secure_boot_pqc: 1
+allow_test_signing_key: true   # committed development keys — never for a real build
+signature_type: 0x01
+signing_authority: local
+signing_key_file: "tests/signing_keys/rsa_private_key.f4.pem"
+public_key_select_classic: 0x01
+signature_type_pqc: 0x33
+signing_authority_pqc: local
+signing_key_file_pqc: "tests/signing_keys/mldsa87_private_key.pem"
+public_key_select_pqc: 0x01
+signature_cohort_enforce: 0x02
+signature_class_revoke: 0xCA00
+timestamp: 1764633600
+manifest_content_version:
+  major: 1
+  minor: 0
+  patch: 0
+payload_images:
+  - type: "PQCRETCLBLSTAGE1"
+    path: "examples/oca_classic_basic/dummy_image.bin"

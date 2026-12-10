@@ -150,7 +150,8 @@ def _run_cli_at(cli: str, args: list[str]) -> subprocess.CompletedProcess:
      "multi_image", "secure_rsa_e3", "secure_rsa_der", "secure_rsa_e3_der",
      "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa",
      "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384",
-     "basic_sha384", "encrypted_aes_ecdsa_p384", "pqc_secure_mldsa_sha384"],
+     "basic_sha384", "encrypted_aes_ecdsa_p384", "pqc_secure_mldsa_sha384",
+     "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc"],
 )
 def test_cli_pass_for_each_fixture(fixture):
     bin_path = _pack_fixture(fixture)
@@ -2658,8 +2659,10 @@ def test_cli_non_secure_bundle_with_populated_signing_fields_validates(
 
 ML_DSA_87_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "mldsa87_private_key.pem")
 MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
-                  "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
-HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
+                  "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+                  "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc"]
+HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+                   "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc"]
 
 _SIGNATURE_PQC_SPAN = slice(oca_constants.OFF_SIGNATURE_PQC,
                             oca_constants.OFF_SIGNATURE_PQC
@@ -3522,6 +3525,7 @@ _SIGNED_FIXTURES = [
     "encrypted_aes", "encrypted_aes_ecdsa_p384", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
     "pqc_secure_rsa", "pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
     "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+    "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc",
 ]
 
 # (fixture, the other hash): a classically signed bundle relabelled to the hash

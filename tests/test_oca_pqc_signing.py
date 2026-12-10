@@ -173,6 +173,19 @@ def test_hybrid_bundle_carries_both_signatures(tmp_path, key_path, signature_typ
     assert manifest_reader.pqc_signature_valid(body)
 
 
+@pytest.mark.parametrize("group_code", [0xCA << 8, 0xAC << 32], ids=["classical", "pqc"])
+def test_a_hybrid_bundle_may_carry_the_code_of_a_group_it_signs_with(tmp_path, group_code):
+    """The manifest that retires a group declares that group's signature too:
+    a device that demands both groups accepts nothing less."""
+    cfg = _hybrid_config(tmp_path, signature_class_revoke=group_code)
+    body = _body(pack_oca_bundle(cfg))
+
+    assert body[oca_consts.OFF_SECURE_BOOT_CONTROL] == 0x07
+    assert struct.unpack_from("<Q", body, oca_consts.OFF_SIGNATURE_CLASS_REVOKE)[0] == group_code
+    assert manifest_reader.classic_signature_valid(body)
+    assert manifest_reader.pqc_signature_valid(body)
+
+
 def test_classic_only_ocap_bundle_leaves_the_pqc_class_zero(tmp_path):
     body = _body(pack_oca_bundle(_classic_only_ocap_config(tmp_path)))
 
