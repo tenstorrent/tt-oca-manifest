@@ -159,12 +159,13 @@ def require_tools(*tools):
         pytest.skip(reason)
 
 
-def run_make(build_dir, *args, environment=None):
+def run_make(build_dir, *args, environment=None, validator_dir=VALIDATOR_DIR):
     """Run the validator's Makefile with the tests' C compiler, unless args
-    name another."""
+    name another. validator_dir names a copy of the validator to build in
+    place of the repository's."""
     require_tools("make", C_COMPILER[0])
     return subprocess.run(
-        ["make", "-C", VALIDATOR_DIR, f"BUILD={build_dir}", *args],
+        ["make", "-C", str(validator_dir), f"BUILD={build_dir}", *args],
         capture_output=True, text=True,
         env={**os.environ, "PYTHON": sys.executable, "CC": shlex.join(C_COMPILER),
              **(environment or {})})

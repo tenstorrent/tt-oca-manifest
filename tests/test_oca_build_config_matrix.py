@@ -77,7 +77,8 @@ SECURE_BOOT_ONLY = {
     "oca_signature_digest_size",
     "oca_secure_boot_confirm_classes", "check_encrypted_payload",
     "read_class_revoke", "oca_secure_boot_confirm_skips", "oca_skip_evidence_mismatch",
-    "class_is_due",
+    "class_is_due", "oca_verdict_from_result", "oca_verdict_expected",
+    "oca_vouching_from_results",
 }
 
 # The entry points of those checks, which every build defines: a build without

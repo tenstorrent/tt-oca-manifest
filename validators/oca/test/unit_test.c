@@ -23,6 +23,7 @@
 #include "oca_layout.h"
 #include "oca_layout_classic.h"
 #include "oca_layout_pqc.h"   /* PQC body size, for the cross-variant checks */
+#include "oca_verdict.h"
 #include "parser.h"
 #include "secure_boot.h"
 #include "unit_helpers.h"
@@ -10996,6 +10997,180 @@ TEST(test_the_encryption_precondition_is_reported_before_the_payload_algorithms)
 }
 
 /* ------------------------------------------------------------------ */
+/* Words worked out from a check's result                             */
+/* ------------------------------------------------------------------ */
+
+/* How many bits differ between two words. */
+static unsigned bits_apart(uint32_t a, uint32_t b)
+{
+    unsigned count = 0u;
+    for (uint32_t differing = a ^ b; differing != 0u; differing >>= 1) {
+        count += (unsigned)(differing & 1u);
+    }
+    return count;
+}
+
+/* The verdict patterns are complements, and each is sixteen bits from every
+ * value a verdict word is compared with or starts as. Equal to none of them,
+ * a verdict pattern can only be stored as the constant it is. */
+TEST(test_the_verdict_patterns_are_far_from_every_other_pattern)
+{
+    static const uint32_t others[] = {
+        OCA_SECURE_TRUE, OCA_SECURE_FALSE, 0u, 0xFFFFFFFFu,
+    };
+    ASSERT_EQ_INT(bits_apart(OCA_VERDICT_VERIFIED, OCA_VERDICT_NOT_DUE), 32);
+    for (unsigned i = 0u; i < sizeof others / sizeof others[0]; ++i) {
+        ASSERT_EQ_INT(bits_apart(OCA_VERDICT_VERIFIED, others[i]), 16);
+        ASSERT_EQ_INT(bits_apart(OCA_VERDICT_NOT_DUE, others[i]), 16);
+    }
+}
+
+/* Only OCA_OK gives the verified pattern or a true vouching: every result
+ * code the library defines is tried, with values no check returns. Results
+ * OR-ed together vouch only when every one of them is OCA_OK. */
+TEST(test_only_ok_gives_a_verified_verdict_or_a_true_vouching)
+{
+    static const uint32_t no_result_code[] = {
+        0x00010000u, 0x80000000u, 0xFFFFFFFFu, OCA_SECURE_TRUE, OCA_SECURE_FALSE,
+        OCA_VERDICT_VERIFIED, OCA_VERDICT_NOT_DUE,
+    };
+    unsigned wrong = 0u;
+
+    ASSERT_TRUE(oca_verdict_from_result(OCA_OK) == OCA_VERDICT_VERIFIED);
+    ASSERT_TRUE(oca_vouching_from_results(OCA_OK) == OCA_SECURE_TRUE);
+    for (uint32_t result = 1u; result <= 0xFFFFu; ++result) {
+        wrong += (oca_verdict_from_result(result) == OCA_VERDICT_VERIFIED);
+        wrong += (oca_vouching_from_results(result) == OCA_SECURE_TRUE);
+        wrong += (oca_vouching_from_results(OCA_OK | result) == OCA_SECURE_TRUE);
+        wrong += (oca_vouching_from_results(result | OCA_FAIL_SIGNATURE) == OCA_SECURE_TRUE);
+    }
+    for (unsigned i = 0u; i < sizeof no_result_code / sizeof no_result_code[0]; ++i) {
+        wrong += (oca_verdict_from_result(no_result_code[i]) == OCA_VERDICT_VERIFIED);
+        wrong += (oca_vouching_from_results(no_result_code[i]) == OCA_SECURE_TRUE);
+    }
+    ASSERT_EQ_INT(wrong, 0);
+}
+
+/* The verdict a class must hold follows its due word, and a due word that
+ * holds neither secure-bool pattern calls for neither verdict pattern. */
+TEST(test_the_expected_verdict_follows_the_due_word)
+{
+    static const uint32_t corrupted[] = {
+        0u, 1u, 0xFFFFFFFFu, OCA_SECURE_TRUE ^ 1u, OCA_SECURE_FALSE ^ 0x80000000u,
+        OCA_VERDICT_VERIFIED, OCA_VERDICT_NOT_DUE,
+    };
+    ASSERT_TRUE(oca_verdict_expected(OCA_SECURE_TRUE) == OCA_VERDICT_VERIFIED);
+    ASSERT_TRUE(oca_verdict_expected(OCA_SECURE_FALSE) == OCA_VERDICT_NOT_DUE);
+    for (unsigned i = 0u; i < sizeof corrupted / sizeof corrupted[0]; ++i) {
+        ASSERT_TRUE(oca_verdict_expected(corrupted[i]) != OCA_VERDICT_VERIFIED);
+        ASSERT_TRUE(oca_verdict_expected(corrupted[i]) != OCA_VERDICT_NOT_DUE);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* What a refused check leaves in the context                         */
+/* ------------------------------------------------------------------ */
+
+/* The determination, the posture check, key authorization and the signature
+ * check on `buf`, each run whatever the one before it returned. Returns the
+ * signature check's result. */
+static oca_result_t run_every_check(const uint8_t *buf, const oca_callbacks_t *cb,
+                                    oca_validation_context_t *ctx)
+{
+    oca_validation_context_init(ctx);
+    (void)oca_determine_secure_boot(buf, cb, ctx);
+    (void)oca_check_signature_posture(buf, cb, ctx);
+    (void)oca_check_root_key_authorized(buf, cb, ctx);
+    return oca_check_signature(buf, cb, ctx);
+}
+
+/* The context's key authorization record for one class. */
+static oca_secure_bool_t authorization_record(const oca_validation_context_t *ctx,
+                                              oca_key_algorithm_t algo)
+{
+    return (algo == OCA_KEY_ALGO_PQC) ? ctx->secure_boot_key_authorized_pqc
+                                      : ctx->secure_boot_key_authorized_classic;
+}
+
+/* The three tests below hold the context's words and no result code.
+ * tests/test_oca_c_validator_skipped_refusals.py runs them against a library
+ * with the return taken out of one refusal, where the refusing check reports
+ * success and only the words still say what it found. */
+TEST(test_a_signature_that_fails_is_never_recorded_as_authenticated)
+{
+    static const struct { uint8_t control; oca_key_algorithm_t failing; } cases[] = {
+        { 0x03u, OCA_KEY_ALGO_CLASSIC },
+        { 0x05u, OCA_KEY_ALGO_PQC },
+        { 0x07u, OCA_KEY_ALGO_CLASSIC },
+        { 0x07u, OCA_KEY_ALGO_PQC },
+    };
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, cases[i].control);
+        test_fixture_reset();
+        g_verify_fail_enabled = true;
+        g_verify_fail_algo = cases[i].failing;
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        oca_validation_context_t ctx;
+        ASSERT_TRUE(run_every_check(buf, &cb, &ctx) != OCA_OK);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+    g_verify_fail_enabled = false;
+}
+
+TEST(test_a_key_the_anchor_refuses_is_never_recorded_as_authorized)
+{
+    static const struct { uint8_t control; oca_key_algorithm_t refused; } cases[] = {
+        { 0x03u, OCA_KEY_ALGO_CLASSIC },
+        { 0x05u, OCA_KEY_ALGO_PQC },
+        { 0x07u, OCA_KEY_ALGO_CLASSIC },
+        { 0x07u, OCA_KEY_ALGO_PQC },
+    };
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, cases[i].control);
+        test_fixture_reset();
+        g_verify_fail_enabled = false;
+        g_authorize_refused_algo = cases[i].refused;
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        cb.is_key_authorized = authorize_all_but_cb;
+        oca_validation_context_t ctx;
+        oca_result_t r = run_every_check(buf, &cb, &ctx);
+        ASSERT_TRUE(authorization_record(&ctx, cases[i].refused) != OCA_SECURE_TRUE);
+        ASSERT_TRUE(r != OCA_OK);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+}
+
+TEST(test_a_posture_the_device_refuses_is_never_recorded_as_met)
+{
+    static const struct { uint8_t control; uint64_t class_revoke; uint64_t cohort; } cases[] = {
+        { 0x07u, 1ull << 0, 0u },                         /* the classical class's own bit */
+        { 0x07u, 1ull << 26, 0u },                        /* the PQC class's own bit */
+        { 0x07u, (0xCAull << 8) | (0xACull << 32), 0u },  /* nothing left to verify */
+        { 0x05u, 0u, OCA_COHORT_CLASSICAL_BIT },          /* a classical signature demanded */
+        { 0x03u, 0u, OCA_COHORT_PQC_BIT },                /* a PQC signature demanded */
+    };
+    for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
+        static uint8_t buf[OCA_PQC_BODY_SIZE];
+        build_secure_pqc_manifest(buf, cases[i].control);
+        test_fixture_reset();
+        g_verify_fail_enabled = false;
+        set_posture_register(g_fx.class_revoke, cases[i].class_revoke);
+        set_posture_register(g_fx.cohort, cases[i].cohort);
+        oca_callbacks_t cb;
+        build_skip_cb(&cb);
+        oca_validation_context_t ctx;
+        oca_result_t r = run_every_check(buf, &cb, &ctx);
+        ASSERT_TRUE(ctx.secure_boot_posture_met != OCA_SECURE_TRUE);
+        ASSERT_TRUE(r != OCA_OK);
+        ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* main                                                               */
 /* ------------------------------------------------------------------ */
 
@@ -11621,6 +11796,19 @@ int main(int argc, char **argv)
                 test_validation_refuses_payload_algorithms_before_the_signature);
     RUN_TEST_IF(CFG_CLASSIC,
                 test_the_encryption_precondition_is_reported_before_the_payload_algorithms);
+
+    /* Words worked out from a check's result */
+    RUN_TEST(test_the_verdict_patterns_are_far_from_every_other_pattern);
+    RUN_TEST(test_only_ok_gives_a_verified_verdict_or_a_true_vouching);
+    RUN_TEST(test_the_expected_verdict_follows_the_due_word);
+
+    /* What a refused check leaves in the context */
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_signature_that_fails_is_never_recorded_as_authenticated);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_key_the_anchor_refuses_is_never_recorded_as_authorized);
+    RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
+                test_a_posture_the_device_refuses_is_never_recorded_as_met);
 
     int reverse = (argc > 1 && strcmp(argv[1], "--reverse") == 0);
     unit_run_all(reverse);

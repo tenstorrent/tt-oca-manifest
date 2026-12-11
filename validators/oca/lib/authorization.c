@@ -27,6 +27,7 @@
 #include "oca_compare.h"
 #include "oca_layout.h"
 #include "oca_layout_pqc.h"
+#include "oca_verdict.h"
 #include "parser.h"
 #include "secure_boot.h"
 
@@ -135,14 +136,20 @@ oca_result_t oca_check_root_key_authorized(const uint8_t *body,
      * exercise a key the matching flag does not vouch for, which is what makes
      * the ordering enforced rather than merely documented.
      *
+     * Each flag is worked out from the anchor's result, which is read again
+     * for it after the refusal, so a refusal whose return is skipped leaves a
+     * flag that is not OCA_SECURE_TRUE.
+     *
      * Skipped only on an exact OCA_SECURE_FALSE, so a corrupted
      * enforcement word runs a class's check rather than skipping it. */
     if (ctx->secure_boot_enforce_classic != OCA_SECURE_FALSE) {
-        oca_result_t r = authorize_key_by_class(body, cb, OCA_KEY_ALGO_CLASSIC);
-        if (r != OCA_OK) {
-            return r;
+        volatile oca_result_t authorization =
+            authorize_key_by_class(body, cb, OCA_KEY_ALGO_CLASSIC);
+        if (authorization != OCA_OK) {
+            return authorization;
         }
-        ctx->secure_boot_key_authorized_classic = OCA_SECURE_TRUE;
+        ctx->secure_boot_key_authorized_classic =
+            oca_vouching_from_results(authorization);
     }
     if (ctx->secure_boot_enforce_pqc != OCA_SECURE_FALSE) {
         /* A non-PQC body has no PQC key to authorize. The determination never
@@ -152,11 +159,13 @@ oca_result_t oca_check_root_key_authorized(const uint8_t *body,
         if (ctx->manifest_is_pqc != OCA_SECURE_TRUE) {
             return OCA_FAIL_SIGNATURE_CLASS_CONTROL;
         }
-        oca_result_t r = authorize_key_by_class(body, cb, OCA_KEY_ALGO_PQC);
-        if (r != OCA_OK) {
-            return r;
+        volatile oca_result_t authorization =
+            authorize_key_by_class(body, cb, OCA_KEY_ALGO_PQC);
+        if (authorization != OCA_OK) {
+            return authorization;
         }
-        ctx->secure_boot_key_authorized_pqc = OCA_SECURE_TRUE;
+        ctx->secure_boot_key_authorized_pqc =
+            oca_vouching_from_results(authorization);
     }
     return OCA_OK;
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */

@@ -11,6 +11,7 @@
 #include "oca_compare.h"
 #include "oca_layout.h"
 #include "oca_variant.h"
+#include "oca_verdict.h"
 #include "parser.h"
 #include "secure_boot.h"
 
@@ -271,13 +272,13 @@ oca_result_t oca_check_signature(const uint8_t *body,
         ? OCA_SECURE_TRUE : OCA_SECURE_FALSE;
 
     /* Per-class verdict words, folded into the final result below. Each class
-     * block must SET its word — verified, or deliberately not — so the zero
-     * initializer (neither secure-bool pattern) marks a block that was
+     * block must SET its word, to "verified" or to "not due", so the zero
+     * initializer, which is neither verdict pattern, marks a block that was
      * glitched past rather than executed. Volatile so the fold is genuinely
      * computed at runtime instead of proven constant and optimized into a
      * plain store of TRUE. */
-    volatile oca_secure_bool_t verified_classic = 0u;
-    volatile oca_secure_bool_t verified_pqc     = 0u;
+    volatile uint32_t verdict_classic = 0u;
+    volatile uint32_t verdict_pqc     = 0u;
 
     /* --- CLASSICAL signature verification (when secure_boot_classic) ---
      * Gated on the classical key's own authorization flag: a key nothing
@@ -285,24 +286,28 @@ oca_result_t oca_check_signature(const uint8_t *body,
      * be vouched for too. The block is left out only on an exact
      * OCA_SECURE_FALSE, so a corrupted enforcement word runs it. Within it,
      * the signature goes unverified only on an exact OCA_SECURE_TRUE in both
-     * the skip record and the confirmed word. */
+     * the skip record and the confirmed word.
+     *
+     * "Verified" is worked out from the verifier's result, which is read again
+     * for it after the refusal, so a refusal whose return is skipped leaves a
+     * word that is not the verified pattern. */
     if (ctx->secure_boot_enforce_classic != OCA_SECURE_FALSE) {
         if (ctx->secure_boot_key_authorized_classic != OCA_SECURE_TRUE) {
             return OCA_FAIL_ROOT_KEY_UNAUTHORIZED;
         }
         if (record->secure_boot_skip_classic == OCA_SECURE_TRUE
             && skip_confirmed_classic == OCA_SECURE_TRUE) {
-            verified_classic = OCA_SECURE_FALSE;   /* its group is disabled */
+            verdict_classic = OCA_VERDICT_NOT_DUE;   /* its group is disabled */
         } else {
-            oca_result_t r = verify_signature_by_class(body, v, cb, ctx,
-                                                       OCA_KEY_ALGO_CLASSIC);
-            if (r != OCA_OK) {
-                return r;
+            volatile oca_result_t verification =
+                verify_signature_by_class(body, v, cb, ctx, OCA_KEY_ALGO_CLASSIC);
+            if (verification != OCA_OK) {
+                return verification;
             }
-            verified_classic = OCA_SECURE_TRUE;    /* verified */
+            verdict_classic = oca_verdict_from_result(verification);
         }
     } else {
-        verified_classic = OCA_SECURE_FALSE;       /* not declared */
+        verdict_classic = OCA_VERDICT_NOT_DUE;       /* not declared */
     }
 
     /* --- PQC signature verification (when secure_boot_pqc) ---
@@ -318,17 +323,17 @@ oca_result_t oca_check_signature(const uint8_t *body,
         }
         if (record->secure_boot_skip_pqc == OCA_SECURE_TRUE
             && skip_confirmed_pqc == OCA_SECURE_TRUE) {
-            verified_pqc = OCA_SECURE_FALSE;       /* its group is disabled */
+            verdict_pqc = OCA_VERDICT_NOT_DUE;       /* its group is disabled */
         } else {
-            oca_result_t r = verify_signature_by_class(body, v, cb, ctx,
-                                                       OCA_KEY_ALGO_PQC);
-            if (r != OCA_OK) {
-                return r;
+            volatile oca_result_t verification =
+                verify_signature_by_class(body, v, cb, ctx, OCA_KEY_ALGO_PQC);
+            if (verification != OCA_OK) {
+                return verification;
             }
-            verified_pqc = OCA_SECURE_TRUE;        /* verified */
+            verdict_pqc = oca_verdict_from_result(verification);
         }
     } else {
-        verified_pqc = OCA_SECURE_FALSE;           /* not declared */
+        verdict_pqc = OCA_VERDICT_NOT_DUE;           /* not declared */
     }
 
     /* A class is due when the manifest declares it and the device does not
@@ -338,16 +343,16 @@ oca_result_t oca_check_signature(const uint8_t *body,
     const oca_secure_bool_t due_pqc = class_is_due(bit_pqc, skip_confirmed_pqc);
 
     /* Branchless final verdict: reaching this line is not success — the VALUE
-     * is. mismatch is zero only when each class verdict equals what is due for
-     * that class, at least one class is due, and the evidence for each skip
-     * agrees: the record as the context holds it now, the confirmed word and
-     * the device's group code. A glitch past any block above arrives here
+     * is. mismatch is zero only when each class's verdict word is the one its
+     * due word calls for, at least one class is due, and the evidence for each
+     * skip agrees: the record as the context holds it now, the confirmed word
+     * and the device's group code. A glitch past any block above arrives here
      * with a word the XOR turns into neither secure-bool pattern, and every
      * consumer of the flag compares == OCA_SECURE_TRUE. Hybrid stays a
      * logical AND over the classes that are due; the encryption gate reads
      * this flag. */
-    uint32_t mismatch = (verified_classic ^ due_classic)
-                      | (verified_pqc ^ due_pqc)
+    uint32_t mismatch = (verdict_classic ^ oca_verdict_expected(due_classic))
+                      | (verdict_pqc ^ oca_verdict_expected(due_pqc))
                       | ((due_classic ^ OCA_SECURE_TRUE)
                          & (due_pqc ^ OCA_SECURE_TRUE));
     mismatch |= oca_skip_evidence_mismatch(

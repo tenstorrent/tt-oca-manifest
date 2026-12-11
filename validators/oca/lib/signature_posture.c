@@ -21,6 +21,7 @@
 #include "algorithms.h"
 #include "oca_layout.h"
 #include "oca_layout_pqc.h"
+#include "oca_verdict.h"
 #include "secure_boot.h"
 
 #if !OCA_CFG_SECURE_BOOT_DISABLED
@@ -253,6 +254,12 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
 
+    /* The result of every check below is OR-ed into this word before the
+     * check's refusal, and the vouching at the end is worked out from it. A
+     * refusal whose return is skipped then leaves a vouching that is not
+     * OCA_SECURE_TRUE. */
+    volatile uint32_t refusals = OCA_OK;
+
     /* Algorithm revocation, for each class the manifest declares. A class's
      * check is left out only on an exact OCA_SECURE_FALSE, so a corrupted
      * enforcement word runs the check. */
@@ -262,6 +269,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         oca_result_t r = check_class_algorithm(
             classical_revoke_bit(body[OCA_OFF_SIGNATURE_TYPE]),
             classical_disabled, revoke, &skip_classic);
+        refusals |= (uint32_t)r;
         if (r != OCA_OK) {
             return r;
         }
@@ -275,6 +283,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         oca_result_t r = check_class_algorithm(
             pqc_revoke_bit(body[OCA_PQC_OFF_SIGNATURE_TYPE]), pqc_disabled, revoke,
             &skip_pqc);
+        refusals |= (uint32_t)r;
         if (r != OCA_OK) {
             return r;
         }
@@ -292,6 +301,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         && skip_pqc == OCA_SECURE_FALSE) {
         left_to_verify = OCA_SECURE_TRUE;
     }
+    refusals |= left_to_verify ^ OCA_SECURE_TRUE;
     if (left_to_verify != OCA_SECURE_TRUE) {
         return OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE;
     }
@@ -302,12 +312,14 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
     oca_result_t met = check_cohort(
         ((root & OCA_COHORT_CLASSICAL_BIT) != 0u) ? OCA_SECURE_TRUE : OCA_SECURE_FALSE,
         ctx->secure_boot_enforce_classic, classical_disabled);
+    refusals |= (uint32_t)met;
     if (met != OCA_OK) {
         return met;
     }
     met = check_cohort(
         ((root & OCA_COHORT_PQC_BIT) != 0u) ? OCA_SECURE_TRUE : OCA_SECURE_FALSE,
         ctx->secure_boot_enforce_pqc, pqc_disabled);
+    refusals |= (uint32_t)met;
     if (met != OCA_OK) {
         return met;
     }
@@ -316,7 +328,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
      * that is not yet written. */
     ctx->secure_boot_skip_classic = skip_classic;
     ctx->secure_boot_skip_pqc     = skip_pqc;
-    ctx->secure_boot_posture_met  = OCA_SECURE_TRUE;
+    ctx->secure_boot_posture_met  = oca_vouching_from_results(refusals);
     return OCA_OK;
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 }

@@ -33,6 +33,7 @@ env:
     tests/test_oca_build_config_makefile.py
     tests/test_oca_build_config_matrix.py
     tests/test_oca_build_guard.py
+    tests/test_oca_c_validator_skipped_refusals.py
     tests/test_oca_callback_layout.py
     tests/test_oca_decrypt_input_source.py
     tests/test_oca_digest_handover_mutations.py

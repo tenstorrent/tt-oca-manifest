@@ -202,6 +202,17 @@ apart from the `N/N passed` summary. Tests of each setting's off branch run in
 every build and check what it refuses instead. Under the default configuration
 every test runs.
 
+pytest also builds the unit tests against copies of the library with the return
+taken out of one refusal at a time
+(`tests/test_oca_c_validator_skipped_refusals.py`): the two signature
+verifications, the two key authorizations and the five checks of the device's
+signature posture. With its return gone a refusing check reports success, and
+the context word that vouches for the check must still not hold
+`OCA_SECURE_TRUE`. The library works those words out from each check's result
+with the helpers in `lib/oca_verdict.h`. The test edits the source, so it
+models a branch that is skipped and says nothing about what a compiler makes
+of the code.
+
 #### Settings
 
 The default is the value `lib/oca_config.toml` states. A switch the file leaves
@@ -542,7 +553,11 @@ the Python side and silently leave the C validator behind.
      possible to reject. If the new check applies only under secure
      boot, take an `oca_validation_context_t *` and open with
      `oca_secure_boot_confirm()` rather than deriving the answer
-     yourself: see `lib/secure_boot.h`.
+     yourself: see `lib/secure_boot.h`. If the check records a context
+     word that vouches for it, work that word out from the check's
+     result with the helpers in `lib/oca_verdict.h`, never by storing
+     `OCA_SECURE_TRUE`, and add each of its refusals to `REFUSALS` in
+     `tests/test_oca_c_validator_skipped_refusals.py`.
    - Not validator-relevant: add the symbol to `NOT_REQUIRED_PREFIXES`
      in `sync_layout.py` with a one-line "why this is OK" comment.
 4. `make -C validators/oca check` and `pytest -m "not aws"` both
