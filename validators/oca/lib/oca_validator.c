@@ -104,6 +104,8 @@ const char *oca_result_str(oca_result_t r)
         case OCA_FAIL_SIGNATURE_DIGEST_REQUIRED: return "SIGNATURE_DIGEST_REQUIRED";
         case OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE:
                                                 return "SIGNATURE_NO_ALGORITHMS_AVAILABLE";
+        case OCA_FAIL_AUTHENTICATION_INCOMPLETE:
+                                                return "AUTHENTICATION_INCOMPLETE";
     }
     return "UNKNOWN";
 }
@@ -453,13 +455,17 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
     /* Once authentication is settled, an encrypted payload requires
      * CONFIRMED secure boot, not merely enabled. Reads what oca_check_signature
      * recorded rather than re-deriving it, so a sequence that never reached the
-     * signature check is refused exactly like one on a non-secure device. Last
-     * rather than merely after the signature, because it is the only check whose
-     * input is another check's OUTPUT. */
+     * signature check is refused exactly like one on a non-secure device. It
+     * runs after the signature check for that reason. */
     r = oca_check_payload_encryption_policy(body, cb, vctx);
     if (r != OCA_OK) return r;
 
-    return OCA_OK;
+    /* The stage's result is this check's result. Each refusal above is one
+     * branch, so reaching this line does not mean the manifest passed. Under
+     * secure boot this check requires every word the checks above record.
+     * Its result is returned as it is: a test of the result here would be one
+     * more branch for a fault to skip. */
+    return oca_check_authentication_complete(body, cb, vctx);
 }
 
 oca_result_t oca_validate(const uint8_t *body,

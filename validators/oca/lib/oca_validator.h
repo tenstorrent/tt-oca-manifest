@@ -425,7 +425,22 @@ enum oca_result {
      *  A manifest refused with this code is accepted only when it also
      *  declares a signature of a group the device keeps. Once both groups are
      *  disabled the device accepts no manifest under secure boot. */
-    OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE = 42
+    OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE = 42,
+    /** Secure boot is in force, and the validation context does not record
+     *  a complete authentication of this manifest.
+     *
+     *  Words in the context vouch for a manifest: one for the device's
+     *  signature posture, one for the key of each declared signature class,
+     *  and one for the signature check. A stage that acts on the manifest
+     *  requires all of them, and reports this code when one is missing.
+     *
+     *  A validation that runs to completion never produces it: the check that
+     *  failed has already reported its own code. A caller sees it after
+     *  carrying on past a refusal, or after giving a later stage a context
+     *  that did not come from a manifest stage that passed. Pass the context
+     *  that a successful oca_validate_manifest() filled in for the same
+     *  body. */
+    OCA_FAIL_AUTHENTICATION_INCOMPLETE  = 43
 };
 
 /**
@@ -716,7 +731,11 @@ typedef struct oca_validation_context {
      *  `secure_boot_skip_classic`, recorded on the same terms. */
     oca_secure_bool_t secure_boot_skip_pqc;
     /** A signature check actually ran and passed. Set only after the verify
-     *  callback returned OCA_OK, never optimistically ahead of the call. */
+     *  callback returned OCA_OK, never optimistically ahead of the call.
+     *
+     *  Read by oca_check_authentication_complete(). That check requires this
+     *  word, `secure_boot_posture_met` and the key authorization word of each
+     *  declared class before a stage passes or acts on the manifest. */
     oca_secure_bool_t secure_boot_authenticated;
     /** The device asserted itself definitively non-secure-boot. Records WHY the
      *  determination came back as it did, which `secure_boot_enabled` alone
@@ -2819,8 +2838,8 @@ oca_result_t oca_check_payload_algorithms(const uint8_t *body);
  * The encryption control bit is the sole trigger: neither a zero-length payload
  * nor a stray encryption_type changes whether this rule applies.
  *
- * Compose it LAST among the manifest checks, because it reads what
- * oca_check_signature() recorded.
+ * Compose it after oca_check_signature(), because it reads what that check
+ * recorded. Only oca_check_authentication_complete() follows it.
  *
  * @param[in] body  Whole variant body. See the length contract above.
  * @param[in] cb    Callback table. Unused today; accepted for signature
@@ -2835,6 +2854,63 @@ oca_result_t oca_check_payload_algorithms(const uint8_t *body);
  * @return Otherwise the magic or variant failure from resolving @p body.
  */
 oca_result_t oca_check_payload_encryption_policy(
+    const uint8_t *body,
+    const oca_callbacks_t *cb,
+    const oca_validation_context_t *ctx);
+
+/**
+ * @brief Require a complete authentication of the manifest under secure boot.
+ *
+ * Each check that vouches for a manifest records a word in the context: the
+ * posture check, key authorization for each declared signature class, and
+ * the signature check. Each of those checks also returns at its refusal, and
+ * so does the sequence that composes them. This check does not depend on any
+ * of those returns. While secure boot is in force it requires every one of
+ * the words, so a sequence that carried on past a refusal, through a fault
+ * or through a caller that ignored a result, is refused here.
+ *
+ * Every stage that acts on a manifest runs it. oca_validate_manifest()
+ * returns its result as the manifest stage's own. oca_check_payload_at()
+ * runs it before it reads a payload byte. oca_commit_security_state()
+ * requires the same words before it writes. A hand-composed sequence calls
+ * it last, after oca_check_signature().
+ *
+ * It requires nothing when secure boot is not in force: no signature is due
+ * then, and no word vouches for anything.
+ *
+ * It does not rest on one refusal of its own either. It reads the words
+ * twice and refuses on each reading. The OCA_OK it returns is worked out
+ * from both readings, and is not a constant returned at the end.
+ *
+ * @param[in] body  Whole variant body. See the length contract above.
+ * @param[in] cb    Callback table; the secure-boot reporters are consulted
+ *                  here to confirm the recorded determination.
+ * @param[in] ctx   The context the checks before this one filled in. Read,
+ *                  never written. NULL, or a context no determination has
+ *                  settled, is refused rather than treated as "not in force".
+ * @retval OCA_OK                             Secure boot is not in force, or
+ *                                            every word that vouches for the
+ *                                            manifest is set.
+ * @retval OCA_FAIL_AUTHENTICATION_INCOMPLETE Secure boot is in force, and the
+ *                                            posture word, the key
+ *                                            authorization word of a declared
+ *                                            class, or the signature check's
+ *                                            word is not set.
+ * @retval OCA_FAIL_INVALID_ARG               @p body was NULL.
+ * @retval OCA_FAIL_SECURE_BOOT_UNDETERMINED  @p ctx holds no determination.
+ * @retval OCA_FAIL_SECURE_BOOT_STATE_CHANGED The live determination, or the
+ *                                            recorded class enforcement, no
+ *                                            longer matches the manifest.
+ * @retval OCA_FAIL_SIGNATURE_CLASS_CONTROL   @p ctx enforces no class, or the
+ *                                            PQC class on a body with no PQC
+ *                                            fields.
+ * @retval OCA_FAIL_ALGORITHM_NOT_ENABLED     Secure boot is in force in a
+ *                                            build that declares
+ *                                            `[secure_boot] disabled`, which
+ *                                            can authenticate nothing.
+ * @return Otherwise the magic or variant failure from resolving @p body.
+ */
+oca_result_t oca_check_authentication_complete(
     const uint8_t *body,
     const oca_callbacks_t *cb,
     const oca_validation_context_t *ctx);
@@ -2878,7 +2954,8 @@ oca_result_t oca_check_payload_encryption_policy(
  * @param[in] body_length  Total size of @p body, validated internally.
  * @param[in] cb           Callback table; cb->hash always, cb->decrypt_payload
  *                         when the payload is encrypted.
- * @param[in] ctx          Validation context, read for the encryption policy.
+ * @param[in] ctx          The context the manifest stage filled in for
+ *                         @p body. Required: see oca_check_payload_at().
  * @param[out] out_plaintext     Receives the validated plaintext location and
  *                               recovered length. Written ONLY when this
  *                               function returns OCA_OK, so a caller is never
@@ -2897,6 +2974,8 @@ oca_result_t oca_check_payload_encryption_policy(
  *                                           oca_locate_payload() with
  *                                           oca_check_payload_at() instead.
  * @return Otherwise the result of the payload checks it composes —
+ *         OCA_FAIL_AUTHENTICATION_INCOMPLETE or another refusal of @p ctx, as
+ *         oca_check_payload_at() documents, before any payload byte is read;
  *         OCA_FAIL_ALGORITHM_NOT_ENABLED or OCA_FAIL_ALGORITHM_RESERVED for a
  *         payload_hash_type, or an encrypted payload's cipher, key derivation
  *         or input-key source, this build does not enable, checked before any
@@ -3183,18 +3262,31 @@ oca_result_t oca_locate_payload(const uint8_t *body,
  * This is the payload half of the staged flow, and semantics are otherwise
  * identical to oca_check_payload().
  *
+ * The manifest half must come first, and this stage checks that it did.
+ * Before it reads a payload byte it runs oca_check_authentication_complete()
+ * on @p ctx. Under secure boot the context must record a complete
+ * authentication of @p body. That holds whether the payload is encrypted or
+ * not, and whether or not the manifest declares a payload. A caller that
+ * carried on past oca_validate_manifest()'s refusal is refused again here.
+ *
  * @param[in] body         Whole variant body, already authenticated.
  * @param[in] payload      The staged payload bytes. Need not adjoin @p body.
  * @param[in] payload_len  Length of @p payload.
  * @param[in] cb           Callback table; cb->hash always,
- *                         cb->decrypt_payload when the payload is encrypted.
- * @param[in] ctx          Validation context, read for the encryption policy.
+ *                         cb->decrypt_payload when the payload is encrypted,
+ *                         and the secure-boot reporters, which are consulted
+ *                         again to confirm the recorded determination.
+ * @param[in] ctx          The context oca_validate_manifest() filled in for
+ *                         @p body. Required on every part: whether secure boot
+ *                         is in force is read from it, so NULL, or a context
+ *                         no determination has settled, is refused.
  * @param[out] out_plaintext  Receives the validated plaintext location and
  *                            recovered length. Written ONLY on OCA_OK, so a
  *                            caller is never handed a location the payload
  *                            checks had not finished verifying. NULL declines
  *                            the report and changes no verdict.
- * @retval OCA_OK                          Payload validated.
+ * @retval OCA_OK                          Payload validated, or the manifest
+ *                                         declares no payload.
  * @retval OCA_FAIL_INVALID_ARG            @p body, @p payload, or @p cb was NULL.
  * @retval OCA_FAIL_TRUNCATED              @p payload_len is short of what the
  *                                         manifest declares.
@@ -3205,9 +3297,17 @@ oca_result_t oca_locate_payload(const uint8_t *body,
  *                                         as in every build that declares
  *                                         `[secure_boot] disabled`, which
  *                                         compiles out decryption.
- * @return Otherwise the result of the payload checks it composes, as
- *         oca_check_payload() documents, or the magic or variant failure from
- *         resolving @p body.
+ * @retval OCA_FAIL_AUTHENTICATION_INCOMPLETE
+ *                                         Secure boot is in force and @p ctx
+ *                                         does not record a complete
+ *                                         authentication of @p body. Nothing
+ *                                         of the payload was read.
+ * @retval OCA_FAIL_SECURE_BOOT_UNDETERMINED  @p ctx was NULL, or holds no
+ *                                         determination.
+ * @return Otherwise another refusal of @p ctx, as
+ *         oca_check_authentication_complete() documents; the result of the
+ *         payload checks it composes, as oca_check_payload() documents; or
+ *         the magic or variant failure from resolving @p body.
  */
 oca_result_t oca_check_payload_at(
     const uint8_t *body,
@@ -3325,10 +3425,11 @@ oca_result_t oca_toc_image_at(
  * revoke: a PQC-only manifest commits its public_key_classic_revoke, and a
  * classic-only PQC manifest its public_key_pqc_revoke.
  *
- * Writes nothing unless @p ctx records that a signature check ran and passed
- * (secure_boot_authenticated): the format allows these updates only after the
- * manifest is authenticated with every required signature, and a context whose
- * check failed or never ran must not be able to burn fuses.
+ * Writes nothing unless @p ctx records a complete authentication: every word
+ * oca_check_authentication_complete() requires, the signature check's
+ * `secure_boot_authenticated` among them. The format allows these updates only
+ * after the manifest is authenticated with every required signature, and a
+ * context whose check failed or never ran must not be able to burn fuses.
  *
  * The library never calls this itself: validation is read-only and mutates no
  * device state, which is what lets a caller validate speculatively.
@@ -3345,9 +3446,12 @@ oca_result_t oca_toc_image_at(
  *                  and guessing is not available to it.
  * @retval OCA_OK                            Committed, or secure boot not in
  *                                           force.
- * @retval OCA_FAIL_SIGNATURE                @p ctx records no signature check
- *                                           that ran and passed. Nothing was
- *                                           written.
+ * @retval OCA_FAIL_AUTHENTICATION_INCOMPLETE @p ctx does not record a complete
+ *                                           authentication: the signature
+ *                                           check, the posture check, or the
+ *                                           key authorization of a declared
+ *                                           class did not run and pass.
+ *                                           Nothing was written.
  * @retval OCA_FAIL_CALLBACK_UNAVAILABLE     A needed callback is NULL, or a
  *                                           device state could not be read.
  * @retval OCA_FAIL_SECURITY_STATE_UPDATE    A write-back failed.
@@ -3425,8 +3529,11 @@ oca_result_t oca_commit_security_state(
  *     revoked key is never exercised;
  *   - oca_check_security_version() runs BEFORE the signature as a cheap early
  *     reject, and again after it by default;
- *   - oca_check_payload_encryption_policy() runs LAST, because it reads what
- *     oca_check_signature() recorded.
+ *   - oca_check_payload_encryption_policy() runs after the signature, because
+ *     it reads what oca_check_signature() recorded;
+ *   - oca_check_authentication_complete() runs LAST, and its result is this
+ *     function's result. Under secure boot it requires every word the checks
+ *     above record, so the stage does not pass just by reaching its end.
  *
  * Each of those orderings is pinned by a test in test/unit_test.c that observes
  * callback invocation counts, not just result codes — an ordering claim a
@@ -3457,7 +3564,7 @@ oca_result_t oca_commit_security_state(
  *                                 stopped agreeing with a skip it recorded.
  * @return Otherwise the result of the first failing check, in the order listed
  *         above — any manifest-level code, from OCA_FAIL_MAGIC through
- *         OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE. Never a payload-stage code
+ *         OCA_FAIL_AUTHENTICATION_INCOMPLETE. Never a payload-stage code
  *         (OCA_FAIL_PAYLOAD_*, OCA_FAIL_DECRYPT, OCA_FAIL_NO_PROVISIONED_SECRET)
  *         or OCA_FAIL_SECURITY_STATE_UPDATE, which only the payload check and
  *         the commit return.

@@ -843,20 +843,34 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
     uint64_t declared_span;
     read_payload_shape(body, &encrypted, &declared_span);
 
+    /* Both checks below are deliberately redundant with the ones composed
+     * into oca_validate_manifest(). A consumer may call this function having
+     * composed no manifest checks at all, or having carried on past the
+     * manifest stage's refusal. A rule checked only in the manifest stage
+     * would not stop that consumer here.
+     *
+     * The encryption rule comes first, and applies to an encrypted payload
+     * only. An encrypted payload whose context records no authentication is
+     * therefore refused with that rule's own code. */
+    status = oca_check_payload_encryption_policy(body, cb, ctx);
+    if (status != OCA_OK) {
+        return status;
+    }
+
+    /* Under secure boot this stage acts only on a manifest whose
+     * authentication is complete, whatever its payload. The check runs before
+     * the first payload byte is read, and before a manifest with no payload
+     * is passed. */
+    status = oca_check_authentication_complete(body, cb, ctx);
+    if (status != OCA_OK) {
+        return status;
+    }
+
     /* A cleartext manifest that declares no payload has nothing to check. */
     if (!encrypted && declared_span == 0u) {
         return OCA_OK;
     }
 
-    /* Second check for secure boot must completed for payload encryption to be valid
-     * enforcement point, deliberately redundant with the one composed
-     * into oca_validate_manifest(). A consumer may call this function having
-     * composed no manifest checks at all, so a gate that exists only in the
-     * composed order would be one the integrator can skip by accident. */
-    status = oca_check_payload_encryption_policy(body, cb, ctx);
-    if (status != OCA_OK) {
-        return status;
-    }
     status = check_payload_algorithms(body, encrypted);
     if (status != OCA_OK) {
         return status;

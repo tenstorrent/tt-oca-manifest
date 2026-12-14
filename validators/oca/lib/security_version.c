@@ -160,9 +160,20 @@ oca_result_t oca_commit_security_state(const uint8_t *body,
      * required signature). Secure boot being in force is not enough: a context
      * whose signature check failed, never ran, or was glitched past arrives
      * here engaged but not authenticated, and burning fuses on its word would
-     * let an unsigned manifest revoke every key. */
-    if (ctx->secure_boot_authenticated != OCA_SECURE_TRUE) {
-        return OCA_FAIL_SIGNATURE;
+     * let an unsigned manifest revoke every key. Every word that vouches for
+     * the manifest is required: the same words
+     * oca_check_authentication_complete() requires.
+     *
+     * The question is asked twice, each time from its own reading of the
+     * context. If a fault skips one refusal, the other still stands before
+     * the writes. */
+    const uint32_t first = oca_authentication_missing(ctx);
+    if (first != 0u) {
+        return OCA_FAIL_AUTHENTICATION_INCOMPLETE;
+    }
+    const uint32_t second = oca_authentication_missing(ctx);
+    if (second != 0u) {
+        return OCA_FAIL_AUTHENTICATION_INCOMPLETE;
     }
 
     /* Read as u16: bits 4 and 5 govern the signature posture registers below, so

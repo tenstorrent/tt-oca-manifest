@@ -547,8 +547,11 @@ packer cannot write to be a listed format code point.
      deriving the answer yourself, and compile its body out under
      `OCA_CFG_SECURE_BOOT_DISABLED`, returning `oca_secure_boot_not_built()` there as the
      other secure-boot checks do. If the check records a context word that vouches for it,
-     work that word out from the check's result with the helpers in `lib/oca_verdict.h`,
-     never by storing `OCA_SECURE_TRUE`, and add each of its refusals to `REFUSALS` in
+     three things follow. Work that word out from the check's result with the helpers in
+     `lib/oca_verdict.h`, never by storing `OCA_SECURE_TRUE`. Require the word in
+     `oca_authentication_missing()` in `lib/secure_boot.c`, which
+     `oca_check_authentication_complete()` and the commit read, so that no stage passes
+     without it. Add each of the check's refusals to `REFUSALS` in
      `tests/test_oca_c_validator_skipped_refusals.py`, which takes the return out of one
      refusal at a time and requires that the check is still not vouched for. Add a fixture
      under `test/fixtures/configs/` and a matching integration test.
@@ -738,4 +741,5 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | A hybrid manifest passes with one signature corrupted, or the verifier is called once for it | Expected on a device whose class revocation holds a group code, `0xCA` or `0xAC`. A signature in a disabled group is skipped, the other one decides, and the skipped signature's key is still authorized and checked for revocation. Without a group code a hybrid manifest needs both signatures, and a class disabled by its own bit refuses it |
 | The signature check fails `SECURE_BOOT_STATE_CHANGED` on a part that has disabled a signature group | `oca_check_signature()` reads `get_signature_class_revoke` again before it leaves a skipped signature unverified, and the reader's two answers differ. The reader must report the same register to the posture check and to the signature check |
 | Every secure boot fails `CALLBACK_UNAVAILABLE`, or a hand-composed sequence fails `SIGNATURE_COHORT_REQUIRED` at the signature check | The device's signature posture is applied at every secure boot by `oca_check_signature_posture()`, which needs both `get_signature_cohort_enforce` and `get_signature_class_revoke` — report zeros on a part with no posture store — and `oca_check_signature()` refuses a context that check did not vouch for |
-| `tests/test_oca_c_validator_skipped_refusals.py` fails with `update REFUSALS` or `update STORED_IN_PLACE` | The test edits the library's source to take out a refusal's return, and the code around that refusal changed, so it cannot find it. Update the entry to match the source; do not delete it. If it reports a unit test as `FAIL` instead, a word vouches for a check whose refusal did not return: work the word out from the check's result with `lib/oca_verdict.h` |
+| `tests/test_oca_c_validator_skipped_refusals.py` fails with `update REFUSALS` or `update the Protection` | The test edits the library's source to take out a refusal's return, or what protects against losing it, and that code changed, so it cannot find it. Update the entry to match the source; do not delete it. If it reports a unit test as `FAIL` instead, a word vouches for a check whose refusal did not return, or a stage passed a manifest that was not authenticated: work the word out from the check's result with `lib/oca_verdict.h`, and require it in `oca_authentication_missing()` |
+| `oca_check_payload_at()` or `oca_check_payload()` fails `SECURE_BOOT_UNDETERMINED` or `AUTHENTICATION_INCOMPLETE` | The payload stage runs `oca_check_authentication_complete()` before it reads a payload byte, so it needs the context `oca_validate_manifest()` filled in for the same body: NULL or a fresh one is undetermined on every part, and under secure boot one whose manifest stage refused is incomplete. In a unit test of payload mechanics, pass `g_determined_nonsecure` with callbacks that report secure boot off, as `cleartext_cb()` does, or `g_authenticated` with a body that names the classical class |

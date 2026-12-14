@@ -78,7 +78,8 @@ SECURE_BOOT_ONLY = {
     "oca_secure_boot_confirm_classes", "check_encrypted_payload",
     "read_class_revoke", "oca_secure_boot_confirm_skips", "oca_skip_evidence_mismatch",
     "class_is_due", "oca_verdict_from_result", "oca_verdict_expected",
-    "oca_vouching_from_results",
+    "oca_vouching_from_results", "oca_authentication_missing", "oca_mask_if_nonzero",
+    "oca_refusal_unless_zero",
 }
 
 # The entry points of those checks, which every build defines: a build without
@@ -87,6 +88,7 @@ SECURE_BOOT_ENTRY_POINTS = {
     "oca_check_signing_description", "oca_check_signature_posture",
     "oca_check_root_key_authorized", "oca_check_root_key_revocation",
     "oca_check_security_version", "oca_check_signature", "oca_commit_security_state",
+    "oca_check_authentication_complete",
 }
 
 

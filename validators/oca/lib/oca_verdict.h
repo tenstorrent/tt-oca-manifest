@@ -2,7 +2,8 @@
 // SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 /**
  * @file
- * @brief Words that record what a check found, worked out from its result.
+ * @brief Words that record what a check found, worked out from its result,
+ *        and a result worked out from such words.
  *
  * A check that refuses returns at once, and the word that vouches for the
  * check is written further down. A fault that skips the one branch of the
@@ -10,7 +11,11 @@
  * stored OCA_SECURE_TRUE: it is worked out from the result the check gave, and
  * holds its vouching pattern for OCA_OK and for no other result.
  *
- * Two rules for a caller:
+ * The check that requires those words has the same weakness in its own
+ * refusals. Its OCA_OK is therefore not a constant either:
+ * oca_refusal_unless_zero() works the result out from the words.
+ *
+ * Two rules for a caller that works a word out from a result:
  *
  *   1. Give these functions a result that is read again after the refusal,
  *      from a `volatile` object. A compiler knows the result is OCA_OK on the
@@ -100,6 +105,41 @@ static inline uint32_t oca_verdict_expected(oca_secure_bool_t due)
 static inline oca_secure_bool_t oca_vouching_from_results(uint32_t results)
 {
     return (oca_secure_bool_t)(OCA_SECURE_TRUE ^ results);
+}
+
+/**
+ * @brief All ones for a word that is not zero, and zero for zero.
+ *
+ * Worked out without a branch: a word or its negation has its top bit set,
+ * unless the word is zero. A caller masks with it in place of a comparison
+ * and a branch. One instruction lost from it can still change the answer, so
+ * a caller that must not rest on one instruction works its result out twice.
+ *
+ * @param[in] word  Any word.
+ * @return 0xFFFFFFFF when @p word is not zero, and 0 when it is.
+ */
+static inline uint32_t oca_mask_if_nonzero(uint32_t word)
+{
+    return (uint32_t)0u - ((word | ((uint32_t)0u - word)) >> 31);
+}
+
+/**
+ * @brief A check's result, from a word that is zero only when the check
+ *        passes.
+ *
+ * Worked out without a branch. A check that ends with this does not pass
+ * just by reaching its end: it returns the refusal unless the word is zero.
+ * When earlier refusals have tested the same word, give it the word read
+ * again from a `volatile` object, as rule 1 above says of a result.
+ *
+ * @param[in] word     Zero when the check passes. Any other value fails it.
+ * @param[in] refusal  The result to give when it fails.
+ * @return OCA_OK when @p word is zero, and @p refusal otherwise.
+ */
+static inline oca_result_t oca_refusal_unless_zero(uint32_t word,
+                                                   oca_result_t refusal)
+{
+    return (oca_result_t)((uint32_t)refusal & oca_mask_if_nonzero(word));
 }
 
 #endif /* OCA_VERDICT_H */

@@ -209,9 +209,19 @@ verifications, the two key authorizations and the five checks of the device's
 signature posture. With its return gone a refusing check reports success, and
 the context word that vouches for the check must still not hold
 `OCA_SECURE_TRUE`. The library works those words out from each check's result
-with the helpers in `lib/oca_verdict.h`. The test edits the source, so it
-models a branch that is skipped and says nothing about what a compiler makes
-of the code.
+with the helpers in `lib/oca_verdict.h`.
+
+The same test takes out the return where the manifest stage stops at a failed
+signature check, and where `oca_validate()` stops at a manifest stage that
+refused. Neither stage may then pass the manifest:
+`oca_check_authentication_complete()` ends the manifest stage and opens the
+payload stage, and requires every one of those words. Its own two refusals,
+and the commit's two, are taken out one at a time as well.
+
+For each of these the test also builds a library without the protection and
+requires the unit test to fail, so a unit test that stopped exercising a
+refusal is caught. The test edits the source, so it models a branch that is
+skipped and says nothing about what a compiler makes of the code.
 
 #### Settings
 
@@ -554,10 +564,12 @@ the Python side and silently leave the C validator behind.
      boot, take an `oca_validation_context_t *` and open with
      `oca_secure_boot_confirm()` rather than deriving the answer
      yourself: see `lib/secure_boot.h`. If the check records a context
-     word that vouches for it, work that word out from the check's
-     result with the helpers in `lib/oca_verdict.h`, never by storing
-     `OCA_SECURE_TRUE`, and add each of its refusals to `REFUSALS` in
-     `tests/test_oca_c_validator_skipped_refusals.py`.
+     word that vouches for it, three things follow. Work that word out
+     from the check's result with the helpers in `lib/oca_verdict.h`,
+     never by storing `OCA_SECURE_TRUE`. Require the word in
+     `oca_authentication_missing()` (`lib/secure_boot.c`), so that no
+     stage passes without it. Add each of the check's refusals to
+     `REFUSALS` in `tests/test_oca_c_validator_skipped_refusals.py`.
    - Not validator-relevant: add the symbol to `NOT_REQUIRED_PREFIXES`
      in `sync_layout.py` with a one-line "why this is OK" comment.
 4. `make -C validators/oca check` and `pytest -m "not aws"` both

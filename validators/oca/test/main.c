@@ -115,6 +115,9 @@ static const char *reason_for(oca_result_t r)
             return "every signature this manifest declares is in a signature "
                    "group the device has disabled, so none is left to verify "
                    "(see --signature-class-revoke)";
+        case OCA_FAIL_AUTHENTICATION_INCOMPLETE:
+            return "secure boot is in force and the validation context does not "
+                   "record a complete authentication of this manifest";
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:
             return "manifest names an algorithm or encoding this build's "
                    "configuration does not enable";
