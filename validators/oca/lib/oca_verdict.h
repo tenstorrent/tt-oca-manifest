@@ -15,7 +15,7 @@
  * refusals. Its OCA_OK is therefore not a constant either:
  * oca_refusal_unless_zero() works the result out from the words.
  *
- * Two rules for a caller that works a word out from a result:
+ * Three rules for a caller that works a word out from a result:
  *
  *   1. Give these functions a result that is read again after the refusal,
  *      from a `volatile` object. A compiler knows the result is OCA_OK on the
@@ -24,8 +24,14 @@
  *   2. Where several checks share one vouching word, OR each result into a
  *      `volatile` word before its refusal, and work the vouching out from that
  *      word at the end.
+ *   3. A result the library decides for itself is decided on a branch: two
+ *      digests match or not, a bit is set or not. A fault at that branch gives
+ *      OCA_OK for a check that refuses, and a word worked out from the result
+ *      is then wrong with it. Work such a decision out a second time, from its
+ *      values and with no branch, and OR that into the same word.
  *
- * None of this covers a result that is itself corrupted into OCA_OK.
+ * A result with no second working is not covered when it is itself corrupted
+ * into OCA_OK. A callback's result is one: the callback's own code decides it.
  */
 
 #ifndef OCA_VERDICT_H

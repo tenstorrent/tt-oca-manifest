@@ -231,6 +231,16 @@ ciphertext, the input key and the key derivation. With one return gone the
 decryption callback must still not be called, because the stage tests its
 record again just before it calls it.
 
+A check the library decides for itself decides on a branch, and a fault at
+that branch gives a result that says the check passed. The test therefore also
+takes one such branch at a time, whatever its values are: an algorithm class
+taken as not disabled, a cohort demand taken as met, a class taken as left to
+verify, a group taken as disabled, and a digest taken as matching. The posture
+word must still not hold `OCA_SECURE_TRUE`, the payload stage must still
+refuse, and the decryption callback must still not be called. The posture
+check and the digest comparison each work their decision out a second time,
+from the values themselves and with no branch, and record that as well.
+
 For each of these the test also builds a library without the protection and
 requires the unit test to fail, so a unit test that stopped exercising a
 refusal is caught. The test edits the source, so it models a branch that is
@@ -583,6 +593,10 @@ the Python side and silently leave the C validator behind.
      `oca_authentication_missing()` (`lib/secure_boot.c`), so that no
      stage passes without it. Add each of the check's refusals to
      `REFUSALS` in `tests/test_oca_c_validator_skipped_refusals.py`.
+     Where the check decides its result on a branch of its own, and
+     not from a callback's result, work that decision out a second
+     time from its values with no branch, OR it into the same word,
+     and add the branch to `DECISIONS` there.
      A payload check takes the stage's record, and ORs its result into
      the record's refusals before the result is tested: see
      `payload_record_t` in `lib/payload.c`.

@@ -253,8 +253,8 @@ once its manifest's signature verifies (see
 The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
-decryption. Measured for rv32imc at `-Os`, that is about 5.8 KB of the default
-build's 14.7 KB. The entry points of those checks remain, so code that composes
+decryption. Measured for rv32imc at `-Os`, that is about 6.0 KB of the default
+build's 15.1 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
 in force it has nothing to do and returns `OCA_OK`; while it is in force, it

@@ -198,6 +198,115 @@ static oca_result_t check_cohort(oca_secure_bool_t demanded,
     }
     return OCA_FAIL_SIGNATURE_COHORT_REQUIRED;
 }
+
+/**
+ * @brief What the device's posture refuses of one signature class, worked out
+ *        with no branch.
+ *
+ * Zero only when all of these hold:
+ *   - @p enforced holds one of the two patterns;
+ *   - a class the manifest declares names an algorithm class, and that class
+ *     is not disabled by its own bit while its group is in use;
+ *   - a cohort the device demands is declared, or its group is disabled.
+ *
+ * @param[in] enforced  The context's record that the manifest declares the
+ *                      class.
+ * @param[in] bit       The class's signature_class_revoke bit, or -1.
+ * @param[in] revoke    The device's signature_class_revoke state.
+ * @param[in] in_use    All ones while the class's group is in use, and zero
+ *                      when the device has disabled it.
+ * @param[in] demanded  Not zero when the device demands the class's cohort of
+ *                      the ROOT key's signatures.
+ * @return Zero when the posture refuses nothing of the class. Any other value
+ *         when it refuses.
+ */
+static uint32_t class_refused(oca_secure_bool_t enforced, int bit,
+                              const volatile uint8_t *revoke,
+                              uint32_t in_use, uint8_t demanded)
+{
+    /* All ones when the manifest declares the class, and zero when it does
+     * not. */
+    const uint32_t declared = enforced ^ OCA_SECURE_FALSE;
+    /* -1 has every bit set. Its top bit marks a type that names no class, and
+     * the rest still selects a bit inside the register. */
+    const uint32_t at = (uint32_t)bit;
+    const uint32_t no_class = (uint32_t)0u - (at >> 31);
+    const uint32_t own_bit = (uint32_t)0u
+        - (((uint32_t)revoke[(at / 8u) % OCA_LEN_SIGNATURE_CLASS_REVOKE] >> (at % 8u)) & 1u);
+
+    /* Rotating a word by one bit leaves it unchanged only when its bits are
+     * all alike, so this is zero only when `enforced` holds a pattern. */
+    uint32_t refused = declared ^ ((declared << 1) | (declared >> 31));
+    refused |= declared & no_class;
+    refused |= declared & in_use & own_bit;
+    refused |= oca_mask_if_nonzero(demanded) & ~declared & in_use;
+    return refused;
+}
+
+/**
+ * @brief What the device's posture refuses of the manifest, worked out a
+ *        second time and with no branch.
+ *
+ * oca_check_signature_posture() makes each of its decisions on a branch: a
+ * group is disabled or not, a class is disabled or not, a class is left to
+ * verify or not, a cohort is met or not. A fault that skips one such branch
+ * changes the decision, and the result of that decision is all the check then
+ * records. This works the same decisions out again from the values
+ * themselves, and takes nothing from the check. It reads each value again
+ * through a volatile pointer, so it does not rest on what the check loaded
+ * either.
+ *
+ * A signature type is still mapped to its class on branches, here as in the
+ * check. The two mappings run apart, each on its own read of the type.
+ *
+ * The skip record is not held here. oca_check_signature() confirms it against
+ * a second read of the device before it leaves a signature unverified.
+ *
+ * @param[in] body    Manifest body.
+ * @param[in] ctx     The validation context, with its class record confirmed.
+ * @param[in] revoke  The device's signature_class_revoke state.
+ * @param[in] cohort  The device's signature_cohort_enforce state.
+ * @return Zero when the posture refuses nothing. Any other value when it
+ *         refuses.
+ */
+static uint32_t posture_refused(const volatile uint8_t *body,
+                                const volatile oca_validation_context_t *ctx,
+                                const volatile uint8_t *revoke,
+                                const volatile uint8_t *cohort)
+{
+    const oca_secure_bool_t enforce_classic = ctx->secure_boot_enforce_classic;
+    const oca_secure_bool_t enforce_pqc     = ctx->secure_boot_enforce_pqc;
+    const uint8_t root = (uint8_t)(cohort[0] & OCA_COHORT_ROOT_NIBBLE_MASK);
+
+    /* A whole group is disabled only by its exact code, so any difference
+     * from the code leaves the group in use. */
+    const uint32_t classic_in_use = oca_mask_if_nonzero(
+        (uint32_t)(revoke[OCA_CLASS_REVOKE_OFF_CLASSIC_GROUP_CODE]
+                   ^ OCA_CLASS_REVOKE_CLASSIC_GROUP_CODE));
+    const uint32_t pqc_in_use = oca_mask_if_nonzero(
+        (uint32_t)(revoke[OCA_CLASS_REVOKE_OFF_PQC_GROUP_CODE]
+                   ^ OCA_CLASS_REVOKE_PQC_GROUP_CODE));
+
+    /* Only a body with PQC fields has a PQC signature type to read. Without
+     * one the class has no bit, and is refused if the manifest declares it. */
+    int pqc_bit = -1;
+    if (ctx->manifest_is_pqc == OCA_SECURE_TRUE) {
+        pqc_bit = pqc_revoke_bit(body[OCA_PQC_OFF_SIGNATURE_TYPE]);
+    }
+
+    uint32_t refused = class_refused(
+        enforce_classic, classical_revoke_bit(body[OCA_OFF_SIGNATURE_TYPE]), revoke,
+        classic_in_use, (uint8_t)(root & OCA_COHORT_CLASSICAL_BIT));
+    refused |= class_refused(enforce_pqc, pqc_bit, revoke, pqc_in_use,
+                             (uint8_t)(root & OCA_COHORT_PQC_BIT));
+
+    /* One declared class must be left whose group is in use: the signature of
+     * any other class is not verified. Each term is all ones for such a
+     * class, and zero for any other. */
+    refused |= ~(((enforce_classic ^ OCA_SECURE_FALSE) & classic_in_use)
+                 | ((enforce_pqc ^ OCA_SECURE_FALSE) & pqc_in_use));
+    return refused;
+}
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 oca_result_t oca_check_signature_posture(const uint8_t *body,
@@ -323,6 +432,12 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
     if (met != OCA_OK) {
         return met;
     }
+
+    /* Each decision above is made on a branch, and `refusals` holds only the
+     * result that branch gave. The decisions are worked out a second time
+     * here, with no branch, so the vouching does not rest on any one of
+     * them. */
+    refusals |= posture_refused(body, ctx, revoke, cohort);
 
     /* The vouching is written last, so it never stands over a skip record
      * that is not yet written. */

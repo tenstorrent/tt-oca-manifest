@@ -235,7 +235,10 @@ static oca_result_t validate_toc_structure(
  *                         failure.
  * @param[in,out] record   The stage's record. The result is OR-ed into its
  *                         refusals here, so a mismatch is recorded whatever
- *                         the caller does with the result.
+ *                         the caller does with the result. So is the
+ *                         difference a second comparison finds, so the
+ *                         record does not rest on the branch that decides
+ *                         the result.
  * @retval OCA_OK  Digest matches.
  * @return @p on_mismatch when it does not.
  */
@@ -249,6 +252,15 @@ static oca_result_t compare_digest(const uint8_t *field, const uint8_t *digest,
         compared = OCA_OK;
     }
     record->refusals |= compared;
+
+    /* `compared` is decided on the one branch above. The digests are compared
+     * a second time here, and the record takes that difference as it is, with
+     * no branch. A size that cannot be compared counts as a difference. */
+    uint32_t differs = 1u;
+    if (digest_size != 0u && digest_size <= OCA_HASH_MAX_DIGEST_SIZE) {
+        differs = (uint32_t)oca_ct_diff(field, digest, digest_size);
+    }
+    record->refusals |= differs;
     return compared;
 }
 
@@ -266,8 +278,10 @@ static oca_result_t compare_digest(const uint8_t *field, const uint8_t *digest,
  * @param[in] digest       The recomputed digest.
  * @param[in] digest_size  Its length, from oca_hash_digest_size().
  * @param[in] on_mismatch  Result code to return when they differ.
- * @param[in,out] record   The stage's record. Each of the two results is
- *                         OR-ed into its refusals.
+ * @param[in,out] record   The stage's record. The comparison is recorded in
+ *                         its refusals. Whether the rest of the field is
+ *                         zero is recorded there too, before the result is
+ *                         worked out from it.
  * @retval OCA_OK  The digest matches and the rest of the field is zero.
  * @return @p on_mismatch otherwise.
  */
@@ -279,11 +293,10 @@ static oca_result_t compare_padded_digest(const uint8_t *field, const uint8_t *d
     if (r != OCA_OK) {
         return r;
     }
-    oca_result_t padding =
-        oca_ct_any_nonzero(field + digest_size, OCA_LEN_HASH_FIELD - digest_size) != 0
-        ? on_mismatch : OCA_OK;
-    record->refusals |= padding;
-    return padding;
+    const uint32_t nonzero = (uint32_t)oca_ct_any_nonzero(
+        field + digest_size, OCA_LEN_HASH_FIELD - digest_size);
+    record->refusals |= nonzero;
+    return oca_refusal_unless_zero(nonzero, on_mismatch);
 }
 
 /**

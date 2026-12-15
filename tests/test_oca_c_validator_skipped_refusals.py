@@ -22,11 +22,18 @@ An encrypted payload is decrypted only after its checks. The stage tests its
 record again just before it calls the decryption callback, so a check whose
 refusal does not return still keeps the payload from the callback.
 
+A check the library decides for itself decides on a branch as well: a digest
+matches or it does not, an algorithm class is disabled or it is not. A fault
+at that branch leaves a result that says the check passed, and a word worked
+out from that result is wrong with it. The posture check and the payload
+stage therefore work those decisions out a second time, from the values
+themselves and with no branch, and record that too.
+
 Each test here takes the return out of one refusal in a copy of the library,
-or takes one branch whatever the manifest says. It builds the C unit tests
-against the copy, and requires the unit test that holds the outcome to pass
-all the same. This models the fault in the source. It says nothing about what
-a compiler makes of the source.
+or takes one branch whatever the manifest and the device say. It builds the C
+unit tests against the copy, and requires the unit test that holds the outcome
+to pass all the same. This models the fault in the source. It says nothing
+about what a compiler makes of the source.
 """
 
 from __future__ import annotations
@@ -49,6 +56,8 @@ RETURNS_ITS_RESULT = (r"if \((?P<result>\w+) != OCA_OK\) \{\s*"
                       r"(?P<returned>return (?P=result);)\s*\}")
 RETURNS_NOTHING_LEFT = (r"if \(left_to_verify != OCA_SECURE_TRUE\) \{\s*"
                         r"(?P<returned>return OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE;)\s*\}")
+RETURNS_NO_CLASS = (r"if \(bit < 0\) \{\s*"
+                    r"(?P<returned>return OCA_FAIL_ALGORITHM_RESERVED;)\s*\}")
 RETURNS_ON_ONE_LINE = r"\s*if \((?P<result>\w+) != OCA_OK\) (?P<returned>return (?P=result);)"
 RETURNS_INCOMPLETE = (r"\s*if \(\w+ != 0u\) \{\s*"
                       r"(?P<returned>return OCA_FAIL_AUTHENTICATION_INCOMPLETE;)\s*\}")
@@ -150,6 +159,21 @@ RECORD_TESTED_BEFORE_DECRYPTION = Protection(
     "    }\n",
     "")
 
+# The posture check makes each of its decisions on a branch. It works the
+# same decisions out a second time from the values themselves, where a library
+# without the protection has only the branches.
+POSTURE_FROM_THE_VALUES = Protection(
+    "signature_posture.c",
+    "refusals |= posture_refused(body, ctx, revoke, cohort);",
+    "(void)posture_refused;")
+
+# The payload stage compares each digest a second time and records that
+# difference as it is, where a library without the protection records only
+# what the first comparison's branch made of it.
+DIGEST_COMPARED_AGAIN = Protection(
+    "payload.c", "differs = (uint32_t)oca_ct_diff(field, digest, digest_size);",
+    "differs = 0u;")
+
 
 @dataclass(frozen=True)
 class Refusal:
@@ -162,7 +186,9 @@ class Refusal:
     `protections` are what make it hold: a library with all of them gone lets
     the skipped return through. `in_its_place` is the statement put where the
     return was. A refusal written on one line has no braces, so it needs a
-    statement there to compile.
+    statement there to compile. The refusal of a signature type that names no
+    class needs one for another reason: the check goes on to shift by the
+    class's bit, and C does not define a shift by the -1 it holds there.
     """
     name: str
     source: str
@@ -191,6 +217,10 @@ REFUSALS = [
             POSTURE_HELD_BY, (POSTURE_FROM_RESULTS,)),
     Refusal("PQC algorithm", "signature_posture.c", "&skip_pqc);",
             POSTURE_HELD_BY, (POSTURE_FROM_RESULTS,)),
+    Refusal("signature type that names no class", "signature_posture.c",
+            "*out_skipped = OCA_SECURE_FALSE;",
+            POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,), refusal=RETURNS_NO_CLASS,
+            in_its_place="bit = 0;"),
     Refusal("nothing left to verify", "signature_posture.c",
             "oca_secure_bool_t left_to_verify = OCA_SECURE_FALSE;",
             POSTURE_HELD_BY, (POSTURE_FROM_RESULTS,), refusal=RETURNS_NOTHING_LEFT, reach=500),
@@ -265,11 +295,11 @@ REFUSALS = [
 
 @dataclass(frozen=True)
 class Decision:
-    """One branch in the library that leaves a check out.
+    """One branch in the library that passes a check, or leaves one out.
 
     `as_written` is its text in `source`, which occurs once, and `always_taken`
-    is what is there when the branch is taken whatever the manifest says.
-    `held_by` and `protections` are as for a Refusal.
+    is what is there when the branch is taken whatever the manifest and the
+    device say. `held_by` and `protections` are as for a Refusal.
     """
     name: str
     source: str
@@ -279,17 +309,61 @@ class Decision:
     protections: tuple[Protection, ...]
 
 
+def whatever_it_tests(test: str) -> str:
+    """The test of a branch, written so the branch is always taken. The test
+    is still there, so the library compiles without an unused value."""
+    return f"true || ({test})"
+
+
+def decided_one_way(name: str, source: str, test: str, held_by: str,
+                    protections: tuple[Protection, ...]) -> Decision:
+    """The decision the library makes on `test`, always made the way that
+    passes the check."""
+    return Decision(name, source, test, whatever_it_tests(test), held_by, protections)
+
+
 NO_PAYLOAD_IS_DECLARED = (
     "    if (!encrypted && declared_span == 0u) {\n"
     "        /* A cleartext manifest that declares no payload has nothing to\n"
     "         * check. */\n"
     "        record.verdict = OCA_VERDICT_NOT_DUE;\n")
 
+CLASS_IS_USABLE = "group_disabled == OCA_SECURE_FALSE && class_disabled == OCA_SECURE_FALSE"
+COHORT_IS_MET = ("demanded == OCA_SECURE_FALSE\n"
+                 "        || enforced == OCA_SECURE_TRUE\n"
+                 "        || group_disabled == OCA_SECURE_TRUE")
+CLASSICAL_CLASS_IS_LEFT = ("ctx->secure_boot_enforce_classic == OCA_SECURE_TRUE\n"
+                           "        && skip_classic == OCA_SECURE_FALSE")
+PQC_CLASS_IS_LEFT = ("ctx->secure_boot_enforce_pqc == OCA_SECURE_TRUE\n"
+                     "        && skip_pqc == OCA_SECURE_FALSE")
+CLASSICAL_GROUP_IS_DISABLED = (
+    "revoke[OCA_CLASS_REVOKE_OFF_CLASSIC_GROUP_CODE] == OCA_CLASS_REVOKE_CLASSIC_GROUP_CODE")
+PQC_GROUP_IS_DISABLED = (
+    "revoke[OCA_CLASS_REVOKE_OFF_PQC_GROUP_CODE] == OCA_CLASS_REVOKE_PQC_GROUP_CODE")
+DIGEST_MATCHES = ("digest_size != 0u && digest_size <= OCA_HASH_MAX_DIGEST_SIZE\n"
+                  "        && oca_ct_diff(field, digest, digest_size) == 0")
+
 DECISIONS = [
     Decision("no payload declared, in the payload stage", "payload.c",
              NO_PAYLOAD_IS_DECLARED,
              NO_PAYLOAD_IS_DECLARED.replace("!encrypted && declared_span == 0u", "true"),
              PAYLOAD_DECLARED_HELD_BY, PAYLOAD_RECORD),
+    decided_one_way("algorithm class not disabled", "signature_posture.c",
+                    CLASS_IS_USABLE, POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,)),
+    decided_one_way("cohort demand met", "signature_posture.c",
+                    COHORT_IS_MET, POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,)),
+    decided_one_way("classical class left to verify", "signature_posture.c",
+                    CLASSICAL_CLASS_IS_LEFT, POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,)),
+    decided_one_way("PQC class left to verify", "signature_posture.c",
+                    PQC_CLASS_IS_LEFT, POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,)),
+    decided_one_way("classical group disabled", "signature_posture.c",
+                    CLASSICAL_GROUP_IS_DISABLED, POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,)),
+    decided_one_way("PQC group disabled", "signature_posture.c",
+                    PQC_GROUP_IS_DISABLED, POSTURE_HELD_BY, (POSTURE_FROM_THE_VALUES,)),
+    decided_one_way("digest matches, in the payload stage", "payload.c",
+                    DIGEST_MATCHES, PAYLOAD_CHECKS_HELD_BY, (DIGEST_COMPARED_AGAIN,)),
+    decided_one_way("digest matches, before decryption", "payload.c",
+                    DIGEST_MATCHES, NEVER_DECRYPTED_HELD_BY, (DIGEST_COMPARED_AGAIN,)),
 ]
 
 # A refusal as the library writes one, for the tests of without_its_return().
@@ -390,10 +464,10 @@ def test_the_unit_tests_fail_a_library_without_the_protection(tmp_path, refusal)
 
 
 @pytest.mark.parametrize("decision", DECISIONS, ids=[decision.name for decision in DECISIONS])
-def test_a_check_left_out_by_a_forced_branch_is_not_vouched_for(tmp_path, decision):
-    """With the branch always taken the stage leaves out a check that is due.
-    The stage must still not pass, and its word must not hold
-    OCA_SECURE_TRUE."""
+def test_a_check_a_forced_branch_decides_is_not_vouched_for(tmp_path, decision):
+    """With the branch always taken the library passes a check that refuses,
+    or leaves out one that is due. No stage may pass for it, and the word that
+    vouches for the check must not hold OCA_SECURE_TRUE."""
     validator = copy_of_the_validator(tmp_path / "validator")
     source = validator / "lib" / decision.source
     source.write_text(with_the_branch_taken(source.read_text(), decision))
@@ -404,8 +478,8 @@ def test_a_check_left_out_by_a_forced_branch_is_not_vouched_for(tmp_path, decisi
 @pytest.mark.parametrize("decision", DECISIONS, ids=[decision.name for decision in DECISIONS])
 def test_the_unit_tests_fail_a_library_that_trusts_a_forced_branch(tmp_path, decision):
     """The other half of the test above. A library without the decision's
-    protections, with the same branch always taken, passes the stage with the
-    check left out, and the unit test holding the outcome must report it."""
+    protections, with the same branch always taken, vouches for the check or
+    passes the stage, and the unit test holding the outcome must report it."""
     validator = copy_of_the_validator(tmp_path / "validator")
     source = validator / "lib" / decision.source
     source.write_text(with_the_branch_taken(source.read_text(), decision))

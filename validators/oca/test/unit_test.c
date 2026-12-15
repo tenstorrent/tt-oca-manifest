@@ -10057,6 +10057,138 @@ TEST(test_cohort_bits_outside_the_root_demand_are_ignored)
     ASSERT_EQ_INT(posture_for_pqc(0x03u, 0u, 0xCull), OCA_OK);
 }
 
+/* Run the posture check on `buf` under each device state below: every ROOT
+ * nibble, against class bits, group codes, a group code with a class bit, and
+ * a fragment of each group code. True when the word each run leaves says what
+ * its result says: set for OCA_OK, and not set for a refusal. `runs` and
+ * `passed` count the runs and those that returned OCA_OK. */
+static bool posture_word_follows_the_result(const uint8_t *buf, unsigned *runs,
+                                            unsigned *passed)
+{
+    const uint64_t revocations[] = {
+        0u, REVOKE_RSA_3072, REVOKE_P256, REVOKE_ML_DSA_65, REVOKE_ML_DSA_87,
+        REVOKE_CLASSICAL_BITS, REVOKE_PQC_BITS, REVOKE_CLASSICAL_BITS | REVOKE_PQC_BITS,
+        REVOKE_CLASSICAL_GROUP, REVOKE_PQC_GROUP, REVOKE_CLASSICAL_GROUP | REVOKE_PQC_GROUP,
+        REVOKE_CLASSICAL_GROUP | REVOKE_RSA_3072, REVOKE_PQC_GROUP | REVOKE_ML_DSA_87,
+        REVOKE_CLASSICAL_GROUP | REVOKE_ML_DSA_87, REVOKE_PQC_GROUP | REVOKE_RSA_3072,
+        0x4Aull << 8, 0x8Cull << 32,
+    };
+    bool follows = true;
+    for (unsigned i = 0u; i < sizeof revocations / sizeof revocations[0]; ++i) {
+        for (uint64_t cohort = 0u; cohort <= OCA_COHORT_ROOT_NIBBLE_MASK; ++cohort) {
+            test_fixture_reset();
+            set_posture_register(g_fx.class_revoke, revocations[i]);
+            set_posture_register(g_fx.cohort, cohort);
+            oca_callbacks_t cb;
+            build_devstate_cb(&cb, buf);
+            oca_validation_context_t ctx;
+            oca_validation_context_init(&ctx);
+            (void)oca_determine_secure_boot(buf, &cb, &ctx);
+            const bool ok = oca_check_signature_posture(buf, &cb, &ctx) == OCA_OK;
+            follows = follows && (ok == (ctx.secure_boot_posture_met == OCA_SECURE_TRUE));
+            *runs += 1u;
+            *passed += ok ? 1u : 0u;
+        }
+    }
+    return follows;
+}
+
+/* The posture check decides on branches, and then works the same decisions
+ * out a second time from the values themselves for the word it writes. The
+ * two workings must agree: the word is set when the check passes, and at no
+ * other time. */
+TEST(test_the_posture_word_is_set_exactly_when_the_posture_check_passes)
+{
+    static const struct { uint8_t classic; uint8_t pqc; } types[] = {
+        { OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, OCA_PRIMITIVE_ML_DSA_87 },
+        { OCA_PRIMITIVE_ECDSA_P256_SHA256,        OCA_PRIMITIVE_ML_DSA_87 },
+        { 0x08u,                                  OCA_PRIMITIVE_ML_DSA_87 },  /* no class */
+        { OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, 0x34u },                    /* no class */
+    };
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    unsigned runs = 0u;
+    unsigned passed = 0u;
+    for (unsigned t = 0u; t < sizeof types / sizeof types[0]; ++t) {
+        for (uint8_t control = 0x03u; control <= 0x07u; control += 2u) {
+            build_secure_pqc_manifest(buf, control);
+            buf[OCA_OFF_SIGNATURE_TYPE]     = types[t].classic;
+            buf[OCA_PQC_OFF_SIGNATURE_TYPE] = types[t].pqc;
+            ASSERT_TRUE(posture_word_follows_the_result(buf, &runs, &passed));
+        }
+        if (CFG_CLASSIC) {
+            build_secure_manifest(buf);
+            buf[OCA_OFF_SIGNATURE_TYPE] = types[t].classic;
+            ASSERT_TRUE(posture_word_follows_the_result(buf, &runs, &passed));
+        }
+    }
+    /* Both outcomes occur, so neither half of the comparison is idle. */
+    ASSERT_TRUE(passed > 0u);
+    ASSERT_TRUE(passed < runs);
+}
+
+/* The context under the posture check, and the word the reader below writes
+ * over one of its class records. */
+static oca_validation_context_t *g_posture_ctx;
+static oca_secure_bool_t         g_class_record_written;
+static bool                      g_class_record_is_pqc;
+
+/* A cohort reader that also overwrites a class record in the context. The
+ * posture check calls it after it has confirmed the class records, so the
+ * check goes on with the word written here, as it would after a fault. */
+static oca_result_t cohort_reader_rewriting_a_class_record(uint8_t out[8])
+{
+    if (g_class_record_is_pqc) {
+        g_posture_ctx->secure_boot_enforce_pqc = g_class_record_written;
+    } else {
+        g_posture_ctx->secure_boot_enforce_classic = g_class_record_written;
+    }
+    return dev_get_cohort(out);
+}
+
+/* Run the posture check on a hybrid manifest, on a device with no posture,
+ * while one class record is overwritten with `word`. Returns the vouching the
+ * check leaves. */
+static oca_secure_bool_t posture_word_with_a_class_record_rewritten(bool pqc,
+                                                                    oca_secure_bool_t word)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    build_secure_pqc_manifest(buf, 0x07u);
+    test_fixture_reset();
+    oca_callbacks_t cb;
+    build_devstate_cb(&cb, buf);
+    cb.get_signature_cohort_enforce = cohort_reader_rewriting_a_class_record;
+    oca_validation_context_t ctx;
+    oca_validation_context_init(&ctx);
+    (void)oca_determine_secure_boot(buf, &cb, &ctx);
+    g_posture_ctx          = &ctx;
+    g_class_record_is_pqc  = pqc;
+    g_class_record_written = word;
+    (void)oca_check_signature_posture(buf, &cb, &ctx);
+    g_posture_ctx = NULL;
+    return ctx.secure_boot_posture_met;
+}
+
+/* A class record that holds neither pattern says nothing about the class, so
+ * the posture is not vouched for under one. */
+TEST(test_a_class_record_that_holds_no_pattern_is_never_vouched_for)
+{
+    static const oca_secure_bool_t no_pattern[] = {
+        0u, 0xFFFFFFFFu, OCA_SECURE_TRUE ^ 1u, OCA_SECURE_FALSE ^ 0x80000000u,
+    };
+    for (unsigned i = 0u; i < sizeof no_pattern / sizeof no_pattern[0]; ++i) {
+        ASSERT_TRUE(posture_word_with_a_class_record_rewritten(false, no_pattern[i])
+                    != OCA_SECURE_TRUE);
+        ASSERT_TRUE(posture_word_with_a_class_record_rewritten(true, no_pattern[i])
+                    != OCA_SECURE_TRUE);
+    }
+    /* A reader that writes the value the record already holds changes
+     * nothing. */
+    ASSERT_TRUE(posture_word_with_a_class_record_rewritten(false, OCA_SECURE_TRUE)
+                == OCA_SECURE_TRUE);
+    ASSERT_TRUE(posture_word_with_a_class_record_rewritten(true, OCA_SECURE_TRUE)
+                == OCA_SECURE_TRUE);
+}
+
 /* Posture readers that report success without writing leave the buffers as
  * the check pre-filled them: every algorithm disabled, every cohort demanded. */
 static oca_result_t posture_read_writing_nothing(uint8_t out[8])
@@ -11172,8 +11304,9 @@ static oca_secure_bool_t authorization_record(const oca_validation_context_t *ct
 
 /* The three tests below hold the context's words and no result code.
  * tests/test_oca_c_validator_skipped_refusals.py runs them against a library
- * with the return taken out of one refusal, where the refusing check reports
- * success and only the words still say what it found. */
+ * with the return taken out of one refusal, or with one of the posture check's
+ * branches taken whatever its values are. The refusing check then reports
+ * success, and only the words still say what it found. */
 TEST(test_a_signature_that_fails_is_never_recorded_as_authenticated)
 {
     static const struct { uint8_t control; oca_key_algorithm_t failing; } cases[] = {
@@ -11224,16 +11357,24 @@ TEST(test_a_key_the_anchor_refuses_is_never_recorded_as_authorized)
 
 TEST(test_a_posture_the_device_refuses_is_never_recorded_as_met)
 {
-    static const struct { uint8_t control; uint64_t class_revoke; uint64_t cohort; } cases[] = {
-        { 0x07u, 1ull << 0, 0u },                         /* the classical class's own bit */
-        { 0x07u, 1ull << 26, 0u },                        /* the PQC class's own bit */
-        { 0x07u, (0xCAull << 8) | (0xACull << 32), 0u },  /* nothing left to verify */
-        { 0x05u, 0u, OCA_COHORT_CLASSICAL_BIT },          /* a classical signature demanded */
-        { 0x03u, 0u, OCA_COHORT_PQC_BIT },                /* a PQC signature demanded */
+    static const struct {
+        uint8_t control; uint8_t classic_type; uint64_t class_revoke; uint64_t cohort;
+    } cases[] = {
+        /* The classical class's own bit, and then the PQC class's. */
+        { 0x07u, OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, 1ull << 0, 0u },
+        { 0x07u, OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, 1ull << 26, 0u },
+        /* Nothing left to verify. */
+        { 0x07u, OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, (0xCAull << 8) | (0xACull << 32), 0u },
+        /* A classical signature demanded, and then a PQC one. */
+        { 0x05u, OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, 0u, OCA_COHORT_CLASSICAL_BIT },
+        { 0x03u, OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, 0u, OCA_COHORT_PQC_BIT },
+        /* A classical type that names no class. */
+        { 0x07u, 0x08u, 0u, 0u },
     };
     for (unsigned i = 0u; i < sizeof cases / sizeof cases[0]; ++i) {
         static uint8_t buf[OCA_PQC_BODY_SIZE];
         build_secure_pqc_manifest(buf, cases[i].control);
+        buf[OCA_OFF_SIGNATURE_TYPE] = cases[i].classic_type;
         test_fixture_reset();
         g_verify_fail_enabled = false;
         set_posture_register(g_fx.class_revoke, cases[i].class_revoke);
@@ -11776,7 +11917,8 @@ static bool refused_before_decryption(const uint8_t *bundle, size_t len,
  * before it passed: the encryption rule, a complete authentication, the hash
  * of the ciphertext, and the algorithms the callback is told to use.
  * tests/test_oca_c_validator_skipped_refusals.py runs this against a library
- * in which one of those checks does not stop the stage. */
+ * in which one of those checks does not stop the stage, or a digest that
+ * differs is taken as matching. */
 TEST(test_an_encrypted_payload_a_check_refuses_is_never_decrypted)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
@@ -11876,8 +12018,8 @@ static const size_t PAYLOAD_BYTES_A_CHECK_HOLDS[] = {
  * holding, not about one check's result code.
  * tests/test_oca_c_validator_skipped_refusals.py runs them, and the two
  * tests of an encrypted payload above, against a library in which the stage
- * does not stop at a refusal, or takes a manifest that declares a payload as
- * one that declares none. */
+ * does not stop at a refusal, takes a digest that differs as matching, or
+ * takes a manifest that declares a payload as one that declares none. */
 TEST(test_a_payload_that_fails_a_check_is_never_recorded_as_verified)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
@@ -12809,6 +12951,10 @@ int main(int argc, char **argv)
                 test_the_root_cohort_demands_its_signature_classes);
     RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT, test_a_disabled_group_withdraws_its_cohort_demand);
     RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT, test_cohort_bits_outside_the_root_demand_are_ignored);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT,
+                test_the_posture_word_is_set_exactly_when_the_posture_check_passes);
+    RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT,
+                test_a_class_record_that_holds_no_pattern_is_never_vouched_for);
     RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT, test_posture_readers_fail_closed);
     RUN_TEST_IF(CFG_PQC, test_the_posture_is_inert_when_secure_boot_is_off);
     RUN_TEST(test_the_posture_check_needs_a_settled_context);
