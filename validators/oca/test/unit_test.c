@@ -328,11 +328,12 @@ static void set_version_range(uint8_t buf[OCA_CLASSIC_BODY_SIZE],
  *
  * Tests about the mechanics of an encrypted payload — decryption, and the TOC
  * and hash chain of what it recovers — are not about what the payload stage
- * requires of its context, so they pass this and go on exercising what they
- * were written for. Their bundles name the classical class to match it. Tests
- * of a cleartext payload pass g_determined_nonsecure, and tests that ARE about
- * the context build their own, so the state under test is visible at the call
- * site. */
+ * requires of its context, so they pass a copy of this, from
+ * authenticated_ctx(), and go on exercising what they were written for. Their
+ * bundles name the classical class to match it. Tests of a cleartext payload
+ * pass a copy of g_determined_nonsecure, from nonsecure_ctx(). Tests that ARE
+ * about the context build their own, so the state under test is visible at
+ * the call site. */
 static const oca_validation_context_t g_authenticated = {
     .secure_boot_determined              = OCA_SECURE_TRUE,  /* a validation ran to completion */
     .secure_boot_enabled                 = OCA_SECURE_TRUE,
@@ -392,7 +393,8 @@ static const oca_validation_context_t g_authorized_secure = {
  * from a zero-initialised context, which records no determination at all — the
  * difference this field exists to express.
  *
- * Tests of a cleartext payload pass this to the payload stage. A part without
+ * Tests of a cleartext payload pass a copy of this to the payload stage, from
+ * nonsecure_ctx(). A part without
  * secure boot is a case every build can check. The callbacks used with it must
  * report secure boot as not in force, as cleartext_cb() does: with no reporter
  * the library takes secure boot as in force, and this record would not match. */
@@ -408,6 +410,23 @@ static const oca_validation_context_t g_determined_nonsecure = {
     .secure_boot_authenticated           = OCA_SECURE_FALSE,
     .secure_boot_device_disabled         = OCA_SECURE_FALSE
 };
+
+/* The payload stage writes its word in the context it is given. Each call
+ * that passes a shared context therefore passes a fresh copy of it, held
+ * here, and the shared contexts stay as they are written above. */
+static oca_validation_context_t g_stage_ctx;
+
+static oca_validation_context_t *nonsecure_ctx(void)
+{
+    g_stage_ctx = g_determined_nonsecure;
+    return &g_stage_ctx;
+}
+
+static oca_validation_context_t *authenticated_ctx(void)
+{
+    g_stage_ctx = g_authenticated;
+    return &g_stage_ctx;
+}
 
 /**
  * @brief Run the real determination over this manifest and callback table.
@@ -1909,7 +1928,7 @@ TEST(test_payload_no_payload_declared_is_noop)
     oca_callbacks_t cb;
     memset(&cb, 0, sizeof cb);
     cb.is_secure_boot_active = sb_inactive_cb;
-    ASSERT_EQ_INT(oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE, &cb, &g_determined_nonsecure,
+    ASSERT_EQ_INT(oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE, &cb, nonsecure_ctx(),
                                     NULL), OCA_OK);
 }
 
@@ -1925,7 +1944,7 @@ TEST(test_payload_hash_mismatch_before_decrypt)
     payload_cb(&cb, decrypt_ok);
 
     g_fx.decrypt_calls = 0;
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_FAIL_PAYLOAD_HASH);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_FAIL_PAYLOAD_HASH);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 0);  /* never decrypt before the hash passes */
 }
 
@@ -1940,7 +1959,7 @@ TEST(test_payload_null_decrypt_callback_unavailable)
     oca_callbacks_t cb;
     payload_cb(&cb, NULL);  /* no decrypt wired */
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL),
                   OCA_FAIL_CALLBACK_UNAVAILABLE);
 }
 
@@ -1958,9 +1977,9 @@ TEST(test_payload_without_a_hash_callback_is_unavailable)
     payload_cb(&cb, decrypt_ok);
     cb.hash = 0;
     g_fx.decrypt_calls = 0;
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL),
                   OCA_FAIL_CALLBACK_UNAVAILABLE);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, NULL, &g_authenticated, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, NULL, authenticated_ctx(), NULL),
                   OCA_FAIL_CALLBACK_UNAVAILABLE);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 0);
 }
@@ -1977,7 +1996,7 @@ TEST(test_payload_decrypt_failure)
     payload_cb(&cb, decrypt_fail);
 
     g_fx.decrypt_calls = 0;
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_FAIL_DECRYPT);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_FAIL_DECRYPT);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
 }
 
@@ -2024,7 +2043,7 @@ TEST(test_decrypt_receives_cipher_and_selector_as_named_fields)
     oca_callbacks_t cb;
     payload_cb(&cb, decrypt_capturing);
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_OK);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
     ASSERT_EQ_INT(g_fx.seen_cipher, OCA_ENCRYPTION_TYPE_AES_256_CBC);
     ASSERT_EQ_INT(g_fx.seen_kdf, OCA_KDF_SP800_108_HMAC_SHA256);
@@ -2105,7 +2124,7 @@ TEST(test_decrypt_input_holds_only_algorithms_the_build_enables)
         g_rewrite_len = w->len;
         g_fx.decrypt_calls = 0;
 
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated,
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(),
                                         NULL),
                       w->want);
         ASSERT_TRUE(g_rewrite_at == NULL);
@@ -2127,7 +2146,7 @@ TEST(test_decrypt_descriptor_points_derivation_inputs_at_the_manifest)
     oca_callbacks_t cb;
     payload_cb(&cb, decrypt_capturing);
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_OK);
     ASSERT_TRUE(g_fx.seen_iv        == buf + OCA_OFF_ENCRYPTION_IV);
     ASSERT_TRUE(g_fx.seen_kdf_input == buf + OCA_OFF_ENCRYPTION_KDF_INPUT);
     /* Both inside the body, so overwriting the payload cannot clobber them. */
@@ -2168,7 +2187,7 @@ TEST(test_no_provisioned_secret_reaches_the_caller)
     oca_callbacks_t cb;
     payload_cb(&cb, decrypt_no_secret);
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL),
                   OCA_FAIL_NO_PROVISIONED_SECRET);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
 }
@@ -2185,7 +2204,7 @@ TEST(test_payload_chain_mismatch)
     oca_callbacks_t cb;
     payload_cb(&cb, decrypt_ok);
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL),
                   OCA_FAIL_PAYLOAD_HASH_CHAIN);
 }
 
@@ -2201,7 +2220,7 @@ TEST(test_payload_happy_path)
     oca_callbacks_t cb;
     payload_cb(&cb, decrypt_ok);
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_OK);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2291,7 +2310,7 @@ static oca_result_t run_struct_payload_toc_len(const uint8_t *pt, size_t pt_len,
 
     g_fx.struct_pt = plain;
     g_fx.struct_pt_len = pt_len;
-    return oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE + ct_len, &cb, &g_authenticated, NULL);
+    return oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE + ct_len, &cb, authenticated_ctx(), NULL);
 }
 
 /* As above with a TOC payload_length naming the whole plaintext, so a test
@@ -2521,7 +2540,7 @@ static void build_cleartext_bundle(uint8_t *buf)
 
 /* Callbacks for the cleartext path on a part without secure boot: a hash, and
  * a reporter that says secure boot is not in force. No ciphertext, no decrypt.
- * Used with g_determined_nonsecure. */
+ * Used with nonsecure_ctx(). */
 static void cleartext_cb(oca_callbacks_t *cb)
 {
     payload_hash_ctx_init(0, false, 0x00);  /* always digests to all-zero */
@@ -2536,7 +2555,7 @@ TEST(test_cleartext_payload_happy_path)
     build_cleartext_bundle(buf);
     oca_callbacks_t cb;
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_OK);
 }
 
 /* payload_hash and payload_hash_chain hold their digest at the start of a
@@ -2559,7 +2578,7 @@ TEST(test_payload_digest_fields_must_be_zero_past_the_digest)
         buf[fields[i].off] = 0x01u;
         oca_callbacks_t cb;
         cleartext_cb(&cb);
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                       fields[i].want);
     }
 }
@@ -2589,7 +2608,7 @@ TEST(test_every_digest_site_holds_the_hash_row_to_its_type)
     uint8_t clear[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
     build_cleartext_bundle(clear);
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(clear, sizeof clear, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(clear, sizeof clear, &cb, nonsecure_ctx(), NULL),
                   sound ? OCA_OK : OCA_FAIL_PAYLOAD_HASH);
 
     if (CFG_AES_128) {
@@ -2600,7 +2619,7 @@ TEST(test_every_digest_site_holds_the_hash_row_to_its_type)
         build_plaintext_toc();
         payload_hash_ctx_init(encrypted + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
         payload_cb(&cb, decrypt_ok);
-        ASSERT_EQ_INT(oca_check_payload(encrypted, sizeof encrypted, &cb, &g_authenticated,
+        ASSERT_EQ_INT(oca_check_payload(encrypted, sizeof encrypted, &cb, authenticated_ctx(),
                                         NULL),
                       sound ? OCA_OK : OCA_FAIL_PAYLOAD_HASH);
     }
@@ -2640,7 +2659,7 @@ TEST(test_a_hash_callback_unwired_mid_payload_fails_closed)
         g_unwire_table = &cb;
         g_unwire_after = after;
         g_hash_calls = 0;
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                       OCA_FAIL_CALLBACK_UNAVAILABLE);
         ASSERT_EQ_INT(g_hash_calls, after);
     }
@@ -2682,7 +2701,7 @@ static oca_result_t silent_at_hash(oca_hash_type_t type,
  * encrypted one. */
 static oca_result_t check_payload_silent_at(const uint8_t *buf, size_t len,
                                             oca_callbacks_t *cb,
-                                            const oca_validation_context_t *ctx,
+                                            oca_validation_context_t *ctx,
                                             int silent_at)
 {
     cb->hash = silent_at_hash;
@@ -2706,8 +2725,8 @@ TEST(test_a_payload_digest_the_callback_did_not_write_never_matches)
     oca_callbacks_t cb;
     cleartext_cb(&cb);
 
-    const oca_validation_context_t *ctx = &g_determined_nonsecure;
-    ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, ctx, 0), OCA_OK);
+    ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, nonsecure_ctx(), 0),
+                  OCA_OK);
     ASSERT_EQ_INT(g_hash_calls, 4);
     ASSERT_EQ_INT(g_unmarked_buffers, 0);
 
@@ -2718,7 +2737,8 @@ TEST(test_a_payload_digest_the_callback_did_not_write_never_matches)
         OCA_FAIL_PAYLOAD_HASH_CHAIN,    /* the chain step */
     };
     for (int silent_at = 1; silent_at <= 4; ++silent_at) {
-        ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, ctx, silent_at),
+        ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, nonsecure_ctx(),
+                                              silent_at),
                       refusals[silent_at - 1]);
         ASSERT_EQ_INT(g_unmarked_buffers, 0);
     }
@@ -2737,18 +2757,19 @@ TEST(test_an_encrypted_payload_digest_the_callback_did_not_write_never_matches)
     oca_callbacks_t cb;
     payload_cb(&cb, decrypt_ok);
 
-    const oca_validation_context_t *ctx = &g_authenticated;
-    ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, ctx, 0), OCA_OK);
+    ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, authenticated_ctx(), 0),
+                  OCA_OK);
     ASSERT_EQ_INT(g_unmarked_buffers, 0);
     const int digests = g_hash_calls;
     ASSERT_TRUE(digests >= 2);
 
     g_fx.decrypt_calls = 0;
-    ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, ctx, 1),
+    ASSERT_EQ_INT(check_payload_silent_at(buf, sizeof buf, &cb, authenticated_ctx(), 1),
                   OCA_FAIL_PAYLOAD_HASH);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 0);
     for (int silent_at = 2; silent_at <= digests; ++silent_at) {
-        ASSERT_TRUE(check_payload_silent_at(buf, sizeof buf, &cb, ctx, silent_at) != OCA_OK);
+        ASSERT_TRUE(check_payload_silent_at(buf, sizeof buf, &cb, authenticated_ctx(),
+                                            silent_at) != OCA_OK);
         ASSERT_EQ_INT(g_unmarked_buffers, 0);
     }
 }
@@ -2763,7 +2784,7 @@ static oca_result_t check_encrypted_algorithms(uint8_t *buf, size_t len)
     cb.hash = counting_hash;
     g_hash_calls = 0;
     g_fx.decrypt_calls = 0;
-    return oca_check_payload(buf, len, &cb, &g_authenticated, NULL);
+    return oca_check_payload(buf, len, &cb, authenticated_ctx(), NULL);
 }
 
 /* Set an encrypted bundle's input_key_source, keeping it marked encrypted. */
@@ -2948,7 +2969,7 @@ TEST(test_cleartext_payload_judges_only_its_hash_type)
         build_cleartext_bundle(buf);
         buf[OCA_OFF_PAYLOAD_HASH_TYPE] = UNSUPPORTED_HASH_TYPES[i].type;
         g_hash_calls = 0;
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                       UNSUPPORTED_HASH_TYPES[i].code);
         ASSERT_EQ_INT(g_hash_calls, 0);
     }
@@ -2957,13 +2978,13 @@ TEST(test_cleartext_payload_judges_only_its_hash_type)
     toc_put_u16(buf + OCA_OFF_ENCRYPTION_KDF, 0xFF00u);
     buf[OCA_OFF_PAYLOAD_ENCRYPTION_CONTROL] =
         (uint8_t)(0x2u << OCA_ENCRYPTION_INPUT_KEY_SOURCE_SHIFT);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_OK);
 
     uint8_t bare[OCA_CLASSIC_BODY_SIZE];
     build_minimal_manifest(bare);
     bare[OCA_OFF_PAYLOAD_HASH_TYPE] = 0xFFu;
     g_hash_calls = 0;
-    ASSERT_EQ_INT(oca_check_payload(bare, sizeof bare, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(bare, sizeof bare, &cb, nonsecure_ctx(), NULL), OCA_OK);
     ASSERT_EQ_INT(g_hash_calls, 0);
 }
 
@@ -2991,7 +3012,7 @@ TEST(test_encrypted_plaintext_reported_after_success)
 
     oca_payload_plaintext_t pt;
     memset(&pt, 0, sizeof pt);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, &pt),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), &pt),
                   OCA_OK);
     /* decrypt_ok hands back the file-scope plaintext TOC; that is what a
      * Consumer must be pointed at, not the ciphertext it replaced. */
@@ -3008,7 +3029,7 @@ TEST(test_cleartext_plaintext_reported_after_success)
 
     oca_payload_plaintext_t pt;
     memset(&pt, 0, sizeof pt);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, &pt),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt),
                   OCA_OK);
     /* A cleartext payload is already plaintext, in place inside the bundle. */
     ASSERT_TRUE(pt.bytes == buf + OCA_CLASSIC_BODY_SIZE);
@@ -3035,14 +3056,14 @@ TEST(test_plaintext_reported_from_every_entry_point)
 
     /* Composable whole-buffer entry point. */
     memset(&pt, 0, sizeof pt);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, &pt),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt),
                   OCA_OK);
     ASSERT_TRUE(pt.bytes == buf + OCA_CLASSIC_BODY_SIZE);
 
     /* Staged entry point, payload addressed separately. */
     memset(&pt, 0, sizeof pt);
     ASSERT_EQ_INT(oca_check_payload_at(buf, buf + OCA_CLASSIC_BODY_SIZE,
-                                       CLEAR_PAYLOAD_LEN, &cb, &g_determined_nonsecure,
+                                       CLEAR_PAYLOAD_LEN, &cb, nonsecure_ctx(),
                                        &pt),
                   OCA_OK);
     ASSERT_TRUE(pt.bytes == buf + OCA_CLASSIC_BODY_SIZE);
@@ -3072,7 +3093,7 @@ TEST(test_no_report_when_the_toc_is_malformed)
 
     oca_payload_plaintext_t pt;
     memset(&pt, 0, sizeof pt);
-    ASSERT_TRUE(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, &pt)
+    ASSERT_TRUE(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt)
                 != OCA_OK);
     ASSERT_TRUE(pt.bytes == NULL);
     ASSERT_EQ_INT(pt.len, 0);
@@ -3092,7 +3113,7 @@ TEST(test_no_report_when_the_hash_chain_mismatches)
 
     oca_payload_plaintext_t pt;
     memset(&pt, 0, sizeof pt);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, &pt),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), &pt),
                   OCA_FAIL_PAYLOAD_HASH_CHAIN);
     ASSERT_TRUE(pt.bytes == NULL);
     ASSERT_EQ_INT(pt.len, 0);
@@ -3111,7 +3132,7 @@ TEST(test_no_report_when_an_entry_hash_mismatches)
 
     oca_payload_plaintext_t pt;
     memset(&pt, 0, sizeof pt);
-    oca_result_t r = oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, &pt);
+    oca_result_t r = oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt);
     ASSERT_TRUE(r != OCA_OK);
     ASSERT_TRUE(pt.bytes == NULL);
     ASSERT_EQ_INT(pt.len, 0);
@@ -3127,15 +3148,15 @@ TEST(test_declining_the_report_changes_no_verdict)
     build_cleartext_bundle(buf);
     cleartext_cb(&cb);
     memset(&pt, 0, sizeof pt);
-    oca_result_t with = oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, &pt);
-    oca_result_t without = oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL);
+    oca_result_t with = oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt);
+    oca_result_t without = oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL);
     ASSERT_EQ_INT(with, OCA_OK);
     ASSERT_EQ_INT(without, with);
 
     /* Same on a failing shape: declining must not turn a refusal into a pass. */
     memset(buf + OCA_CLASSIC_BODY_SIZE + OCA_TOC_OFF_IMAGE_COUNT, 0, 8);
-    oca_result_t bad_with = oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, &pt);
-    oca_result_t bad_without = oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL);
+    oca_result_t bad_with = oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt);
+    oca_result_t bad_without = oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL);
     ASSERT_TRUE(bad_with != OCA_OK);
     ASSERT_EQ_INT(bad_without, bad_with);
 }
@@ -3149,10 +3170,10 @@ TEST(test_cleartext_payload_missing_bytes_truncated)
     oca_callbacks_t cb;
     cleartext_cb(&cb);
     /* Claim the body only — the payload is gone. */
-    ASSERT_EQ_INT(oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_TRUNCATED);
     /* Present but short by one byte. */
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf - 1u, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf - 1u, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_TRUNCATED);
 }
 
@@ -3164,7 +3185,7 @@ TEST(test_cleartext_payload_requires_a_hash_callback)
     oca_callbacks_t cb;
     cleartext_cb(&cb);
     cb.hash = NULL;
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_CALLBACK_UNAVAILABLE);
 }
 
@@ -3175,7 +3196,7 @@ TEST(test_cleartext_payload_hash_mismatch)
     buf[OCA_OFF_PAYLOAD_HASH] = 0x77u;   /* stub digests to all-zero */
     oca_callbacks_t cb;
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_FAIL_PAYLOAD_HASH);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_FAIL_PAYLOAD_HASH);
 }
 
 TEST(test_cleartext_payload_chain_mismatch)
@@ -3185,7 +3206,7 @@ TEST(test_cleartext_payload_chain_mismatch)
     buf[OCA_OFF_PAYLOAD_HASH_CHAIN] = 0x77u;
     oca_callbacks_t cb;
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_PAYLOAD_HASH_CHAIN);
 }
 
@@ -3196,7 +3217,7 @@ TEST(test_cleartext_payload_entry_hash_mismatch)
     buf[OCA_CLASSIC_BODY_SIZE + OCA_TOC_HEADER_SIZE + OCA_TOC_ENTRY_OFF_HASH] = 0xFFu;
     oca_callbacks_t cb;
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_PAYLOAD_ENTRY_HASH);
 }
 
@@ -3210,16 +3231,16 @@ TEST(test_cleartext_payload_hashed_length_must_equal_toc_span)
     toc_put_u64(buf + OCA_OFF_PAYLOAD_HASHED_LENGTH, CLEAR_TOC_BYTES + 8u);
     oca_callbacks_t cb;
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_FAIL_PAYLOAD_TOC);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_FAIL_PAYLOAD_TOC);
 
     build_cleartext_bundle(buf);
     toc_put_u64(buf + OCA_OFF_PAYLOAD_HASHED_LENGTH, CLEAR_TOC_BYTES - 8u);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_FAIL_PAYLOAD_TOC);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_FAIL_PAYLOAD_TOC);
 
     /* Zero is not a valid hashed length for a declared payload. */
     build_cleartext_bundle(buf);
     toc_put_u64(buf + OCA_OFF_PAYLOAD_HASHED_LENGTH, 0u);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_FAIL_PAYLOAD_TOC);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_FAIL_PAYLOAD_TOC);
 }
 
 /* The TOC's payload_length and the manifest's must agree for a cleartext
@@ -3232,7 +3253,7 @@ TEST(test_cleartext_payload_length_disagreement)
                 CLEAR_PAYLOAD_LEN - 8u);
     oca_callbacks_t cb;
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_FAIL_PAYLOAD_TOC);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_FAIL_PAYLOAD_TOC);
 }
 
 /* Structural validation runs on the cleartext path too. */
@@ -3244,17 +3265,17 @@ TEST(test_cleartext_payload_structural_violation)
     build_cleartext_bundle(buf);
     toc_set_entry(buf + OCA_CLASSIC_BODY_SIZE, 0u, CLEAR_IMG_OFF + 1u, CLEAR_IMG_LEN);
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),  /* misaligned offset */
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),  /* misaligned offset */
                   OCA_FAIL_PAYLOAD_TOC);
 
     build_cleartext_bundle(buf);
     toc_set_entry(buf + OCA_CLASSIC_BODY_SIZE, 0u, CLEAR_IMG_OFF, CLEAR_PAYLOAD_LEN);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),  /* out of bounds */
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),  /* out of bounds */
                   OCA_FAIL_PAYLOAD_TOC);
 
     build_cleartext_bundle(buf);
     toc_put_u64(buf + OCA_CLASSIC_BODY_SIZE + OCA_TOC_OFF_IMAGE_COUNT, 0u);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),  /* image_count 0 */
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),  /* image_count 0 */
                   OCA_FAIL_PAYLOAD_TOC);
 }
 
@@ -3344,10 +3365,10 @@ TEST(test_check_payload_rejects_short_buffer_without_reading_past_it)
         uint8_t buf[OCA_CLASSIC_BODY_SIZE];
         memset(buf, 0, sizeof buf);
         buf[0] = 'O'; buf[1] = 'C'; buf[2] = 'A'; buf[3] = 'C';
-        ASSERT_EQ_INT(oca_check_payload(buf, short_lengths[i], &cb, &g_authenticated, NULL),
+        ASSERT_EQ_INT(oca_check_payload(buf, short_lengths[i], &cb, authenticated_ctx(), NULL),
                       OCA_FAIL_TRUNCATED);
     }
-    ASSERT_EQ_INT(oca_check_payload(0, OCA_CLASSIC_BODY_SIZE, &cb, &g_authenticated, NULL),
+    ASSERT_EQ_INT(oca_check_payload(0, OCA_CLASSIC_BODY_SIZE, &cb, authenticated_ctx(), NULL),
                   OCA_FAIL_INVALID_ARG);
 }
 
@@ -3738,7 +3759,7 @@ TEST(test_decrypt_in_place_validates)
     inplace_cb(&cb, buf + OCA_CLASSIC_BODY_SIZE);
 
     g_fx.decrypt_calls = 0;
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_OK);
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
 
     /* The ciphertext really is gone — the plaintext was written over it, not
@@ -3760,7 +3781,7 @@ TEST(test_decrypt_in_place_leaves_manifest_body_untouched)
     oca_callbacks_t cb;
     inplace_cb(&cb, buf + OCA_CLASSIC_BODY_SIZE);
 
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_OK);
     ASSERT_MEM_EQ(buf, pristine, OCA_CLASSIC_BODY_SIZE);
 }
 
@@ -3774,7 +3795,7 @@ TEST(test_toc_accessors_work_on_in_place_plaintext)
 
     oca_callbacks_t cb;
     inplace_cb(&cb, buf + OCA_CLASSIC_BODY_SIZE);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, authenticated_ctx(), NULL), OCA_OK);
 
     /* oca_payload_region still reports the stored region as encrypted; for
      * in-place the plaintext is at that very address, so only the length
@@ -4367,8 +4388,8 @@ TEST(test_check_payload_at_accepts_a_noncontiguous_payload)
     cleartext_cb(&cb);
 
     /* Contiguous form still passes, and the split form agrees. */
-    ASSERT_EQ_INT(oca_check_payload(bundle, sizeof bundle, &cb, &g_determined_nonsecure, NULL), OCA_OK);
-    ASSERT_EQ_INT(oca_check_payload_at(body, payload, sizeof payload, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(bundle, sizeof bundle, &cb, nonsecure_ctx(), NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload_at(body, payload, sizeof payload, &cb, nonsecure_ctx(), NULL), OCA_OK);
 
     /* A defect in the detached payload is still caught. Corrupt the TOC's own
      * payload_length rather than image bytes: this harness's hash stub digests
@@ -4376,7 +4397,7 @@ TEST(test_check_payload_at_accepts_a_noncontiguous_payload)
      * Content tampering is covered end-to-end by the CLI integration tests,
      * which use a real SHA-256. */
     toc_put_u64(payload + OCA_TOC_OFF_PAYLOAD_LENGTH, CLEAR_PAYLOAD_LEN + 8u);
-    ASSERT_EQ_INT(oca_check_payload_at(body, payload, sizeof payload, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload_at(body, payload, sizeof payload, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_PAYLOAD_TOC);
 }
 
@@ -4388,13 +4409,13 @@ TEST(test_check_payload_at_rejects_bad_arguments)
     cleartext_cb(&cb);
 
     ASSERT_EQ_INT(oca_check_payload_at(0, bundle + OCA_CLASSIC_BODY_SIZE,
-                                       CLEAR_PAYLOAD_LEN, &cb, &g_determined_nonsecure, NULL),
+                                       CLEAR_PAYLOAD_LEN, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_INVALID_ARG);
-    ASSERT_EQ_INT(oca_check_payload_at(bundle, 0, CLEAR_PAYLOAD_LEN, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload_at(bundle, 0, CLEAR_PAYLOAD_LEN, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_INVALID_ARG);
     /* Short payload buffer -> TRUNCATED, not a read past the end. */
     ASSERT_EQ_INT(oca_check_payload_at(bundle, bundle + OCA_CLASSIC_BODY_SIZE,
-                                       CLEAR_PAYLOAD_LEN - 8u, &cb, &g_determined_nonsecure, NULL),
+                                       CLEAR_PAYLOAD_LEN - 8u, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_TRUNCATED);
 }
 
@@ -4408,17 +4429,17 @@ TEST(test_check_payload_refuses_to_guess_when_offset_disagrees)
 
     build_cleartext_bundle(bundle);
     cleartext_cb(&cb);
-    ASSERT_EQ_INT(oca_check_payload(bundle, sizeof bundle, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(bundle, sizeof bundle, &cb, nonsecure_ctx(), NULL), OCA_OK);
 
     /* Payload declared elsewhere -> refuse, with the accurate code. */
     toc_put_u64(bundle + OCA_CLASSIC_OFF_PAYLOAD_OFFSET, 0x8000u);
-    ASSERT_EQ_INT(oca_check_payload(bundle, sizeof bundle, &cb, &g_determined_nonsecure, NULL),
+    ASSERT_EQ_INT(oca_check_payload(bundle, sizeof bundle, &cb, nonsecure_ctx(), NULL),
                   OCA_FAIL_PAYLOAD_LOCATION);
 
     /* ...but oca_check_payload_at still works, because the caller is telling it
      * where the payload actually is. */
     ASSERT_EQ_INT(oca_check_payload_at(bundle, bundle + OCA_CLASSIC_BODY_SIZE,
-                                       CLEAR_PAYLOAD_LEN, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+                                       CLEAR_PAYLOAD_LEN, &cb, nonsecure_ctx(), NULL), OCA_OK);
 }
 
 TEST(test_check_payload_ignores_offset_when_no_payload_declared)
@@ -4431,7 +4452,7 @@ TEST(test_check_payload_ignores_offset_when_no_payload_declared)
     memset(&cb, 0, sizeof cb);
     cb.is_secure_boot_active = sb_inactive_cb;
     toc_put_u64(buf + OCA_CLASSIC_OFF_PAYLOAD_OFFSET, 0x8000u);
-    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_OK);
 }
 
 TEST(test_result_string_covers_the_location_code)
@@ -4680,7 +4701,7 @@ TEST(test_the_hash_callback_is_asked_for_the_named_digest)
     build_cleartext_bundle(bundle);
     g_hash_type = 0u;
     g_hash_len = 0u;
-    (void)oca_check_payload(bundle, sizeof bundle, &cb, &g_determined_nonsecure, NULL);
+    (void)oca_check_payload(bundle, sizeof bundle, &cb, nonsecure_ctx(), NULL);
     ASSERT_EQ_INT(g_hash_type, TEST_HASH_TYPE);
     ASSERT_EQ_INT(g_hash_len, TEST_DIGEST_SIZE);
 }
@@ -4856,24 +4877,24 @@ TEST(test_payload_hashes_cover_the_whole_digest_of_each_hash)
 
         g_hash_calls = 0;
         if (!IMPLEMENTED_HASHES[h].enabled) {
-            ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+            ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                           OCA_FAIL_ALGORITHM_NOT_ENABLED);
             ASSERT_EQ_INT(g_hash_calls, 0);
             continue;
         }
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_OK);
         ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[h].type);
         ASSERT_EQ_INT(g_hash_len, size);
 
         for (size_t f = 0u; f < field_count; ++f) {
             for (size_t i = 0u; i < size; ++i) {
                 fields[f].field[i] ^= 0x01u;
-                ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL),
+                ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL),
                               fields[f].refusal);
                 fields[f].field[i] ^= 0x01u;
             }
         }
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_OK);
     }
 }
 
@@ -4902,7 +4923,7 @@ TEST(test_the_manifest_and_payload_hash_types_are_judged_separately)
         ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[m].type);
         ASSERT_EQ_INT(g_hash_len, IMPLEMENTED_HASHES[m].digest_size);
 
-        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_determined_nonsecure, NULL), OCA_OK);
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), NULL), OCA_OK);
         ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[p].type);
         ASSERT_EQ_INT(g_hash_len, IMPLEMENTED_HASHES[p].digest_size);
     }
@@ -11238,7 +11259,7 @@ static void build_secure_cleartext_bundle(uint8_t *buf)
 {
     build_cleartext_bundle(buf);
     enforce_classic_secure_boot(buf);
-    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, 32);
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, OCA_LEN_HASH_FIELD);
 }
 
 /* Callbacks that pass that bundle: every digest all-zero, any key authorized,
@@ -11338,7 +11359,7 @@ TEST(test_the_payload_stage_refuses_a_manifest_that_is_not_authenticated)
     cb.verify_signature = failing_signature_cb;
     oca_validation_context_t refused = verified_for(buf, &cb);
 
-    const oca_validation_context_t *incomplete[] = { &determined, &authorized, &refused };
+    oca_validation_context_t *incomplete[] = { &determined, &authorized, &refused };
     for (unsigned i = 0u; i < sizeof incomplete / sizeof incomplete[0]; ++i) {
         secure_cleartext_cb(&cb);
         g_hash_calls = 0;
@@ -11395,7 +11416,7 @@ TEST(test_the_payload_stage_refuses_a_context_no_determination_settled)
 
     oca_validation_context_t fresh;
     oca_validation_context_init(&fresh);
-    const oca_validation_context_t *unsettled[] = { NULL, &fresh };
+    oca_validation_context_t *unsettled[] = { NULL, &fresh };
     for (unsigned i = 0u; i < sizeof unsettled / sizeof unsettled[0]; ++i) {
         g_hash_calls = 0;
         memset(&pt, 0, sizeof pt);
@@ -11642,6 +11663,518 @@ TEST(test_a_complete_authentication_is_read_only_from_a_confirmed_context)
     ASSERT_EQ_INT(oca_check_authentication_complete(other, &cb, &verified),
                   OCA_FAIL_SECURE_BOOT_STATE_CHANGED);
 }
+
+/* ------------------------------------------------------------------ */
+/* The payload stage records what it found                            */
+/* ------------------------------------------------------------------ */
+
+/* What a caller holds after the payload stage: its result, the word it wrote
+ * in the context, the verdict, and the plaintext it reported. */
+typedef struct {
+    oca_result_t      result;
+    oca_secure_bool_t word;
+    oca_secure_bool_t verdict;
+    const uint8_t    *reported;
+} payload_outcome_t;
+
+/* Run the payload stage over a whole bundle with a copy of `from`. The copy
+ * starts with its word set, as a context has it after an earlier run that
+ * passed. */
+static payload_outcome_t payload_outcome(const uint8_t *bundle, size_t len,
+                                         const oca_callbacks_t *cb,
+                                         const oca_validation_context_t *from)
+{
+    oca_validation_context_t ctx = *from;
+    oca_payload_plaintext_t pt;
+    payload_outcome_t outcome;
+    memset(&pt, 0, sizeof pt);
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    outcome.result   = oca_check_payload(bundle, len, cb, &ctx, &pt);
+    outcome.word     = ctx.payload_verified;
+    outcome.verdict  = oca_validation_verdict(&ctx);
+    outcome.reported = pt.bytes;
+    return outcome;
+}
+
+/* Nothing the caller holds says the payload passed. */
+static bool refused_everywhere(payload_outcome_t outcome)
+{
+    return outcome.result != OCA_OK
+        && outcome.word != OCA_SECURE_TRUE
+        && outcome.verdict != OCA_SECURE_TRUE
+        && outcome.reported == NULL;
+}
+
+/* Everything the caller holds says the payload passed. */
+static bool passed_everywhere(payload_outcome_t outcome, const uint8_t *plaintext)
+{
+    return outcome.result == OCA_OK
+        && outcome.word == OCA_SECURE_TRUE
+        && outcome.verdict == OCA_SECURE_TRUE
+        && outcome.reported == plaintext;
+}
+
+TEST(test_a_payload_that_passes_is_recorded_as_verified)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    build_cleartext_bundle(buf);
+    cleartext_cb(&cb);
+
+    oca_validation_context_t ctx = g_determined_nonsecure;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+
+    ctx = g_determined_nonsecure;
+    ASSERT_EQ_INT(oca_check_payload_at(buf, buf + OCA_CLASSIC_BODY_SIZE,
+                                       CLEAR_PAYLOAD_LEN, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+}
+
+TEST(test_an_encrypted_payload_that_passes_is_recorded_as_verified)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
+    build_encrypted_bundle(buf, ph, chain);
+    build_plaintext_toc();
+    payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
+    oca_callbacks_t cb;
+    payload_cb(&cb, decrypt_ok);
+
+    ASSERT_TRUE(passed_everywhere(payload_outcome(buf, sizeof buf, &cb, &g_authenticated),
+                                  g_fx.plaintext_toc));
+
+    /* The same payload on a part without secure boot, where no encrypted
+     * payload is accepted. */
+    cb.is_secure_boot_active = sb_inactive_cb;
+    ASSERT_TRUE(refused_everywhere(
+        payload_outcome(buf, sizeof buf, &cb, &g_determined_nonsecure)));
+    payload_cb(&cb, decrypt_ok);
+
+    /* The ciphertext's digest no longer matches the manifest's. */
+    payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5B);
+    ASSERT_TRUE(refused_everywhere(payload_outcome(buf, sizeof buf, &cb, &g_authenticated)));
+}
+
+/* Run the payload stage over an encrypted bundle. True when nothing the
+ * caller holds says the payload passed, and the decryption callback was not
+ * called. */
+static bool refused_before_decryption(const uint8_t *bundle, size_t len,
+                                      const oca_callbacks_t *cb,
+                                      const oca_validation_context_t *from)
+{
+    g_fx.decrypt_calls = 0;
+    return refused_everywhere(payload_outcome(bundle, len, cb, from))
+        && g_fx.decrypt_calls == 0;
+}
+
+/* The decryption callback is called only for a payload that every check
+ * before it passed: the encryption rule, a complete authentication, the hash
+ * of the ciphertext, and the algorithms the callback is told to use.
+ * tests/test_oca_c_validator_skipped_refusals.py runs this against a library
+ * in which one of those checks does not stop the stage. */
+TEST(test_an_encrypted_payload_a_check_refuses_is_never_decrypted)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
+    oca_callbacks_t cb;
+    build_plaintext_toc();
+
+    /* The ciphertext's digest does not match the manifest's. */
+    build_encrypted_bundle(buf, ph, chain);
+    payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5B);
+    payload_cb(&cb, decrypt_ok);
+    ASSERT_TRUE(refused_before_decryption(buf, sizeof buf, &cb, &g_authenticated));
+
+    /* The digest matches, and payload_hash is not zero past it. */
+    build_encrypted_bundle(buf, ph, chain);
+    buf[OCA_OFF_PAYLOAD_HASH + TEST_DIGEST_SIZE] = 0x01u;
+    payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
+    ASSERT_TRUE(refused_before_decryption(buf, sizeof buf, &cb, &g_authenticated));
+
+    /* In every case below the ciphertext matches its hash. */
+    build_encrypted_bundle(buf, ph, chain);
+
+    /* A part without secure boot, where no encrypted payload is accepted. */
+    cb.is_secure_boot_active = sb_inactive_cb;
+    ASSERT_TRUE(refused_before_decryption(buf, sizeof buf, &cb, &g_determined_nonsecure));
+    payload_cb(&cb, decrypt_ok);
+
+    /* A signature that verified, with the posture not vouched for, and then
+     * with the key not vouched for. */
+    oca_validation_context_t incomplete = g_authenticated;
+    incomplete.secure_boot_posture_met = OCA_SECURE_FALSE;
+    ASSERT_TRUE(refused_before_decryption(buf, sizeof buf, &cb, &incomplete));
+    incomplete = g_authenticated;
+    incomplete.secure_boot_key_authorized_classic = OCA_SECURE_FALSE;
+    ASSERT_TRUE(refused_before_decryption(buf, sizeof buf, &cb, &incomplete));
+
+    /* An algorithm field rewritten while the ciphertext is hashed, after the
+     * payload's algorithms were checked. */
+    for (size_t i = 0u; i < sizeof g_payload_algorithm_rewrites
+                            / sizeof g_payload_algorithm_rewrites[0]; ++i) {
+        const payload_algorithm_rewrite_t *w = &g_payload_algorithm_rewrites[i];
+        build_encrypted_bundle(buf, ph, chain);
+        payload_cb(&cb, decrypt_ok);
+        cb.hash = body_rewriting_hash;
+        g_rewrite_at = buf + w->off;
+        memcpy(g_rewrite_bytes, w->bytes, sizeof g_rewrite_bytes);
+        g_rewrite_len = w->len;
+        ASSERT_TRUE(refused_before_decryption(buf, sizeof buf, &cb, &g_authenticated));
+        ASSERT_TRUE(g_rewrite_at == NULL);
+    }
+
+    /* The bundle as it is built is decrypted once, and passes. */
+    build_encrypted_bundle(buf, ph, chain);
+    payload_cb(&cb, decrypt_ok);
+    g_fx.decrypt_calls = 0;
+    ASSERT_TRUE(passed_everywhere(payload_outcome(buf, sizeof buf, &cb, &g_authenticated),
+                                  g_fx.plaintext_toc));
+    ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
+}
+
+/* A manifest that declares no payload passes the stage with nothing to check,
+ * and the stage records that. No digest is taken. */
+TEST(test_a_manifest_with_no_payload_is_recorded_as_verified)
+{
+    uint8_t bare[OCA_CLASSIC_BODY_SIZE];
+    oca_callbacks_t cb;
+    build_minimal_manifest(bare);
+    cleartext_cb(&cb);
+    cb.hash = counting_hash;
+    g_hash_calls = 0;
+
+    oca_validation_context_t ctx = g_determined_nonsecure;
+    ASSERT_EQ_INT(oca_check_payload(bare, sizeof bare, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+
+    ctx = g_determined_nonsecure;
+    ASSERT_EQ_INT(oca_check_payload_at(bare, NULL, 0u, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_TRUE);
+    ASSERT_EQ_INT(g_hash_calls, 0);
+}
+
+/* Bytes of the cleartext bundle. A change to any one of them is refused by
+ * one payload check: each digest, the bytes each manifest field holds past
+ * its digest, an entry's stored hash, and the TOC's image count. */
+static const size_t PAYLOAD_BYTES_A_CHECK_HOLDS[] = {
+    OCA_OFF_PAYLOAD_HASH,
+    OCA_OFF_PAYLOAD_HASH + 32u,
+    OCA_OFF_PAYLOAD_HASH_CHAIN,
+    OCA_OFF_PAYLOAD_HASH_CHAIN + 32u,
+    OCA_CLASSIC_BODY_SIZE + OCA_TOC_HEADER_SIZE + OCA_TOC_ENTRY_OFF_HASH,
+    OCA_CLASSIC_BODY_SIZE + OCA_TOC_OFF_IMAGE_COUNT,
+};
+
+/* The three tests below are about what the payload stage leaves a caller
+ * holding, not about one check's result code.
+ * tests/test_oca_c_validator_skipped_refusals.py runs them, and the two
+ * tests of an encrypted payload above, against a library in which the stage
+ * does not stop at a refusal, or takes a manifest that declares a payload as
+ * one that declares none. */
+TEST(test_a_payload_that_fails_a_check_is_never_recorded_as_verified)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    for (unsigned i = 0u; i < sizeof PAYLOAD_BYTES_A_CHECK_HOLDS
+                              / sizeof PAYLOAD_BYTES_A_CHECK_HOLDS[0]; ++i) {
+        build_cleartext_bundle(buf);
+        buf[PAYLOAD_BYTES_A_CHECK_HOLDS[i]] ^= 0xFFu;
+        cleartext_cb(&cb);
+        ASSERT_TRUE(refused_everywhere(
+            payload_outcome(buf, sizeof buf, &cb, &g_determined_nonsecure)));
+    }
+
+    /* A payload shorter than the manifest declares. */
+    build_cleartext_bundle(buf);
+    cleartext_cb(&cb);
+    ASSERT_TRUE(refused_everywhere(
+        payload_outcome(buf, sizeof buf - 1u, &cb, &g_determined_nonsecure)));
+
+    /* The bundle as it is built passes. */
+    build_cleartext_bundle(buf);
+    cleartext_cb(&cb);
+    ASSERT_TRUE(passed_everywhere(
+        payload_outcome(buf, sizeof buf, &cb, &g_determined_nonsecure),
+        buf + OCA_CLASSIC_BODY_SIZE));
+}
+
+TEST(test_a_payload_is_never_recorded_as_verified_for_an_unauthenticated_manifest)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    build_secure_cleartext_bundle(buf);
+
+    /* This context holds the determination and nothing else. */
+    secure_cleartext_cb(&cb);
+    oca_validation_context_t determined;
+    oca_validation_context_init(&determined);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &determined), OCA_OK);
+
+    /* The posture is met and the key is authorized, but no signature was
+     * checked. */
+    oca_validation_context_t authorized = determined_for(buf, &cb);
+
+    /* The signature was checked and refused. */
+    cb.verify_signature = failing_signature_cb;
+    oca_validation_context_t refused = verified_for(buf, &cb);
+
+    const oca_validation_context_t *incomplete[] = { &determined, &authorized, &refused };
+    for (unsigned i = 0u; i < sizeof incomplete / sizeof incomplete[0]; ++i) {
+        secure_cleartext_cb(&cb);
+        ASSERT_TRUE(refused_everywhere(payload_outcome(buf, sizeof buf, &cb, incomplete[i])));
+    }
+
+    /* The same bundle and callbacks, with the signature verified. */
+    secure_cleartext_cb(&cb);
+    oca_validation_context_t verified = verified_for(buf, &cb);
+    ASSERT_TRUE(passed_everywhere(payload_outcome(buf, sizeof buf, &cb, &verified),
+                                  buf + OCA_CLASSIC_BODY_SIZE));
+}
+
+/* A manifest that declares a payload passes the stage only after the payload
+ * was hashed. */
+TEST(test_a_declared_payload_is_never_recorded_as_verified_unchecked)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    build_cleartext_bundle(buf);
+    cleartext_cb(&cb);
+    cb.hash = counting_hash;
+    g_hash_calls = 0;
+
+    payload_outcome_t outcome =
+        payload_outcome(buf, sizeof buf, &cb, &g_determined_nonsecure);
+    if (g_hash_calls > 0) {
+        ASSERT_TRUE(passed_everywhere(outcome, buf + OCA_CLASSIC_BODY_SIZE));
+    } else {
+        ASSERT_TRUE(refused_everywhere(outcome));
+    }
+}
+
+/* A secure-boot reporter that rewrites the manifest it is asked about, as a
+ * fault or another bus master would between two readings of a field. */
+static oca_secure_bool_t body_rewriting_reporter(void)
+{
+    if (g_rewrite_at != NULL) {
+        memcpy(g_rewrite_at, g_rewrite_bytes, g_rewrite_len);
+        g_rewrite_at = NULL;
+    }
+    return OCA_SECURE_FALSE;
+}
+
+/* The stage decides once whether the manifest declares a payload, and reads
+ * the manifest again before it passes. A manifest whose answer changed in
+ * between is refused, in either direction. */
+TEST(test_a_manifest_whose_payload_fields_change_under_the_stage_is_refused)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+    oca_payload_plaintext_t pt;
+
+    /* It declares a payload when the stage starts, and none once the first
+     * digest has been taken. */
+    build_cleartext_bundle(buf);
+    cleartext_cb(&cb);
+    cb.hash = body_rewriting_hash;
+    g_rewrite_at = buf + OCA_OFF_PAYLOAD_LENGTH;
+    g_rewrite_bytes[0] = 0u;
+    g_rewrite_bytes[1] = 0u;
+    g_rewrite_len = 2u;
+    ctx = g_determined_nonsecure;
+    memset(&pt, 0, sizeof pt);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &ctx, &pt),
+                  OCA_FAIL_PAYLOAD_NOT_VERIFIED);
+    ASSERT_TRUE(g_rewrite_at == NULL);
+    ASSERT_TRUE(ctx.payload_verified != OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    ASSERT_TRUE(pt.bytes == NULL);
+
+    /* It declares none when the stage starts, and one by the time the stage
+     * has confirmed the determination. */
+    build_cleartext_bundle(buf);
+    toc_put_u64(buf + OCA_OFF_PAYLOAD_LENGTH, 0u);
+    cleartext_cb(&cb);
+    cb.is_secure_boot_active = body_rewriting_reporter;
+    g_rewrite_at = buf + OCA_OFF_PAYLOAD_LENGTH;
+    g_rewrite_bytes[0] = (uint8_t)(CLEAR_PAYLOAD_LEN & 0xFFu);
+    g_rewrite_bytes[1] = (uint8_t)(CLEAR_PAYLOAD_LEN >> 8);
+    g_rewrite_len = 2u;
+    ctx = g_determined_nonsecure;
+    memset(&pt, 0, sizeof pt);
+    ASSERT_EQ_INT(oca_check_payload_at(buf, buf + OCA_CLASSIC_BODY_SIZE,
+                                       CLEAR_PAYLOAD_LEN, &cb, &ctx, &pt),
+                  OCA_FAIL_PAYLOAD_NOT_VERIFIED);
+    ASSERT_TRUE(g_rewrite_at == NULL);
+    ASSERT_TRUE(ctx.payload_verified != OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    ASSERT_TRUE(pt.bytes == NULL);
+}
+
+/* A word left set by an earlier run is cleared before the stage looks at its
+ * arguments, so every refusal leaves it clear. The manifest stage and the
+ * reset clear it too. */
+TEST(test_the_payload_stage_clears_its_word_on_entry)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx = g_determined_nonsecure;
+    build_cleartext_bundle(buf);
+    cleartext_cb(&cb);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_EQ_INT(oca_check_payload(NULL, sizeof buf, &cb, &ctx, NULL), OCA_FAIL_INVALID_ARG);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_EQ_INT(oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE - 1u, &cb, &ctx, NULL),
+                  OCA_FAIL_TRUNCATED);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    toc_put_u64(buf + OCA_CLASSIC_OFF_PAYLOAD_OFFSET, 0x8000u);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &ctx, NULL),
+                  OCA_FAIL_PAYLOAD_LOCATION);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_EQ_INT(oca_check_payload_at(NULL, buf + OCA_CLASSIC_BODY_SIZE,
+                                       CLEAR_PAYLOAD_LEN, &cb, &ctx, NULL),
+                  OCA_FAIL_INVALID_ARG);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_EQ_INT(oca_check_payload_at(buf, NULL, CLEAR_PAYLOAD_LEN, &cb, &ctx, NULL),
+                  OCA_FAIL_INVALID_ARG);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    (void)oca_validate_manifest(buf, OCA_CLASSIC_BODY_SIZE, &cb, &ctx);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    oca_validation_context_init(&ctx);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
+}
+
+/* The whole-bundle entry point leaves a caller's context with the verdict of
+ * both stages. */
+TEST(test_the_whole_bundle_validation_leaves_its_verdict_in_the_context)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+
+    build_secure_cleartext_bundle(buf);
+    secure_cleartext_cb(&cb);
+    ASSERT_EQ_INT(oca_validate(buf, sizeof buf, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+
+    /* The signature fails: the manifest stage refuses, and no payload stage
+     * runs. */
+    secure_cleartext_cb(&cb);
+    cb.verify_signature = failing_signature_cb;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, NULL) != OCA_OK);
+    ASSERT_TRUE(ctx.payload_verified != OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+    /* The signature verifies and the payload does not. */
+    secure_cleartext_cb(&cb);
+    buf[OCA_OFF_PAYLOAD_HASH_CHAIN] ^= 0xFFu;
+    ASSERT_EQ_INT(oca_validate(buf, sizeof buf, &cb, &ctx, NULL),
+                  OCA_FAIL_PAYLOAD_HASH_CHAIN);
+    ASSERT_TRUE(ctx.secure_boot_authenticated == OCA_SECURE_TRUE);
+    ASSERT_TRUE(ctx.payload_verified != OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+}
+
+/* On a part without secure boot the verdict needs a settled determination, an
+ * exact "not in force", and the payload stage's word. */
+TEST(test_the_verdict_without_secure_boot_needs_the_determination_and_the_payload_word)
+{
+    oca_validation_context_t ctx = g_determined_nonsecure;
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(NULL) == OCA_SECURE_FALSE);
+
+    for (unsigned i = 0u; i < NOT_VOUCHING_COUNT; ++i) {
+        ctx = g_determined_nonsecure;
+        ctx.payload_verified = NOT_VOUCHING[i];
+        ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+        ctx = g_determined_nonsecure;
+        ctx.payload_verified = OCA_SECURE_TRUE;
+        ctx.secure_boot_determined = NOT_VOUCHING[i];
+        ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    }
+
+    /* A determination that is not an exact "not in force" calls for the
+     * authentication words, which this context does not hold. */
+    static const oca_secure_bool_t not_false[] = {
+        OCA_SECURE_TRUE, 0x00000000u, 0xFFFFFFFFu, OCA_SECURE_FALSE ^ 1u,
+        OCA_SECURE_FALSE ^ 0x80000000u,
+    };
+    for (unsigned i = 0u; i < sizeof not_false / sizeof not_false[0]; ++i) {
+        ctx = g_determined_nonsecure;
+        ctx.payload_verified = OCA_SECURE_TRUE;
+        ctx.secure_boot_enabled = not_false[i];
+        ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    }
+}
+
+#if CFG_SECURE_BOOT
+/* Under secure boot the verdict needs the payload stage's word and every word
+ * that vouches for the manifest. */
+TEST(test_the_verdict_under_secure_boot_needs_every_word)
+{
+    oca_validation_context_t ctx = g_authenticated;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+
+    static const vouching_word_t required[] = {
+        WORD_AUTHENTICATED, WORD_POSTURE_MET, WORD_KEY_AUTHORIZED_CLASSIC,
+    };
+    for (unsigned w = 0u; w < sizeof required / sizeof required[0]; ++w) {
+        for (unsigned i = 0u; i < NOT_VOUCHING_COUNT; ++i) {
+            ctx = g_authenticated;
+            ctx.payload_verified = OCA_SECURE_TRUE;
+            *vouching_word(&ctx, required[w]) = NOT_VOUCHING[i];
+            ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+        }
+    }
+    for (unsigned i = 0u; i < NOT_VOUCHING_COUNT; ++i) {
+        ctx = g_authenticated;
+        ctx.payload_verified = NOT_VOUCHING[i];
+        ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    }
+
+    /* The key word of a class the manifest declares is required as well. */
+    ctx = g_authenticated;
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ctx.secure_boot_enforce_pqc = OCA_SECURE_TRUE;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+    ctx.secure_boot_key_authorized_pqc = OCA_SECURE_TRUE;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+}
+#else
+/* A build that declares secure boot disabled authenticates nothing, and its
+ * verdict is never true for a context that records secure boot in force. */
+TEST(test_the_verdict_is_never_true_under_secure_boot_in_a_build_without_it)
+{
+    oca_validation_context_t ctx = g_authenticated;
+    ctx.payload_verified = OCA_SECURE_TRUE;
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+}
+#endif /* CFG_SECURE_BOOT */
 
 /* The helpers that work out the check's result. Only zero gives a zero mask
  * and OCA_OK. Every other word gives all ones and the refusal. */
@@ -12370,6 +12903,29 @@ int main(int argc, char **argv)
                 test_a_complete_authentication_needs_nothing_without_secure_boot);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_a_complete_authentication_is_read_only_from_a_confirmed_context);
+    RUN_TEST_IF(CFG_CLASSIC, test_a_payload_that_passes_is_recorded_as_verified);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
+                test_an_encrypted_payload_that_passes_is_recorded_as_verified);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
+                test_an_encrypted_payload_a_check_refuses_is_never_decrypted);
+    RUN_TEST_IF(CFG_CLASSIC, test_a_manifest_with_no_payload_is_recorded_as_verified);
+    RUN_TEST_IF(CFG_CLASSIC,
+                test_a_payload_that_fails_a_check_is_never_recorded_as_verified);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
+                test_a_payload_is_never_recorded_as_verified_for_an_unauthenticated_manifest);
+    RUN_TEST_IF(CFG_CLASSIC,
+                test_a_declared_payload_is_never_recorded_as_verified_unchecked);
+    RUN_TEST_IF(CFG_CLASSIC,
+                test_a_manifest_whose_payload_fields_change_under_the_stage_is_refused);
+    RUN_TEST_IF(CFG_CLASSIC, test_the_payload_stage_clears_its_word_on_entry);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
+                test_the_whole_bundle_validation_leaves_its_verdict_in_the_context);
+    RUN_TEST(test_the_verdict_without_secure_boot_needs_the_determination_and_the_payload_word);
+#if CFG_SECURE_BOOT
+    RUN_TEST(test_the_verdict_under_secure_boot_needs_every_word);
+#else
+    RUN_TEST(test_the_verdict_is_never_true_under_secure_boot_in_a_build_without_it);
+#endif
     RUN_TEST(test_only_a_zero_word_gives_ok);
 #if CFG_SECURE_BOOT
     RUN_TEST(test_only_an_exact_not_enforced_excuses_a_key_word);

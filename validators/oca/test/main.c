@@ -118,6 +118,9 @@ static const char *reason_for(oca_result_t r)
         case OCA_FAIL_AUTHENTICATION_INCOMPLETE:
             return "secure boot is in force and the validation context does not "
                    "record a complete authentication of this manifest";
+        case OCA_FAIL_PAYLOAD_NOT_VERIFIED:
+            return "the payload stage reached its end without a record that "
+                   "every payload check passed";
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:
             return "manifest names an algorithm or encoding this build's "
                    "configuration does not enable";
@@ -370,6 +373,18 @@ static void list_payload_images(const uint8_t *bundle, size_t bundle_len,
     list_toc(payload, payload_len);
 }
 
+/* The second test a consumer makes of a validation that returned OCA_OK: the
+ * verdict its stages recorded in the context. A validation whose result and
+ * verdict disagree is reported as a payload that was not verified. */
+static oca_result_t result_with_verdict(oca_result_t r,
+                                        const oca_validation_context_t *vctx)
+{
+    if (r == OCA_OK && oca_validation_verdict(vctx) != OCA_SECURE_TRUE) {
+        return OCA_FAIL_PAYLOAD_NOT_VERIFIED;
+    }
+    return r;
+}
+
 /* Storage-image mode: the staged flow a boot ROM actually runs.
  *
  *   0. peek the head in place to learn the variant and body size;
@@ -456,33 +471,35 @@ static oca_result_t validate_from_storage(const uint8_t *image, size_t image_len
         free(body);
         return r;
     }
-    if (payload_span == 0u) {
-        free(body);
-        return OCA_OK;                      /* no payload declared */
-    }
-
     /* Step 3: copy the payload out of storage. oca_locate_payload has already
      * proved the range lies inside the permitted region, so this read is in
      * bounds by construction — but assert the image actually holds it, since
-     * region_limit is caller policy and may exceed the file. */
-    if (payload_addr < 0 || (uint64_t)payload_addr + payload_span > image_len) {
-        fprintf(stderr, "usage: payload at %#llx+%#zx is outside the image\n",
-                (unsigned long long)payload_addr, payload_span);
-        free(body);
-        return OCA_FAIL_INVALID_ARG;
+     * region_limit is caller policy and may exceed the file. A manifest that
+     * declares no payload has nothing to copy. */
+    uint8_t *payload = NULL;
+    if (payload_span != 0u) {
+        if (payload_addr < 0 || (uint64_t)payload_addr + payload_span > image_len) {
+            fprintf(stderr, "usage: payload at %#llx+%#zx is outside the image\n",
+                    (unsigned long long)payload_addr, payload_span);
+            free(body);
+            return OCA_FAIL_INVALID_ARG;
+        }
+        payload = malloc(payload_span);
+        if (payload == NULL) {
+            free(body);
+            return OCA_FAIL_INVALID_ARG;
+        }
+        memcpy(payload, image + (size_t)payload_addr, payload_span);
     }
-    uint8_t *payload = malloc(payload_span);
-    if (payload == NULL) {
-        free(body);
-        return OCA_FAIL_INVALID_ARG;
-    }
-    memcpy(payload, image + (size_t)payload_addr, payload_span);
 
-    /* Step 4: verify the payload copy against the authenticated manifest copy. */
+    /* Step 4: verify the payload copy against the authenticated manifest copy,
+     * then test the verdict. The payload stage runs for a manifest that
+     * declares no payload as well: the verdict requires its record. */
     r = oca_check_payload_at(body, payload, payload_span, cb, &vctx,
                              out_plaintext);
+    r = result_with_verdict(r, &vctx);
 
-    if (r == OCA_OK && opt->list_images) {
+    if (r == OCA_OK && payload_span != 0u && opt->list_images) {
         printf("located: payload at %#llx span %#zx\n",
                (unsigned long long)payload_addr, payload_span);
         list_toc(payload, payload_span);
@@ -546,13 +563,15 @@ int main(int argc, char **argv)
     /* Held across the call so the determination this validation made would be
      * available to oca_commit_security_state(). This CLI never commits — it is a
      * host tool and burns no fuses — but passing NULL here is the shape that
-     * makes a real consumer have to determine a second time. */
+     * makes a real consumer have to determine a second time. The verdict is
+     * read from it too. */
     oca_validation_context_t vctx;
     oca_validation_context_init(&vctx);
 
     oca_result_t r = opt.storage_mode
         ? validate_from_storage(buf, bundle_len, &opt, &cb, &plaintext)
-        : oca_validate(buf, bundle_len, &cb, &vctx, &plaintext);
+        : result_with_verdict(
+              oca_validate(buf, bundle_len, &cb, &vctx, &plaintext), &vctx);
 
     int exit_code;
     if (r == OCA_OK) {

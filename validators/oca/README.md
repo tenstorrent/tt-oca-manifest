@@ -218,6 +218,19 @@ refused. Neither stage may then pass the manifest:
 payload stage, and requires every one of those words. Its own two refusals,
 and the commit's two, are taken out one at a time as well.
 
+So are six refusals of the payload stage: its encryption rule, its check for a
+complete authentication, the payload hash, the hash chain, an entry hash, and
+the stage's own test of those checks. The stage must still refuse, and the
+`payload_verified` word it writes must not hold `OCA_SECURE_TRUE`: the stage
+works both out from a record of each result. One more case takes the stage's
+"no payload declared" branch for a manifest that declares one.
+
+Five more are the refusals that stand before the decryption of an encrypted
+payload: the encryption rule, the complete authentication, the hash of the
+ciphertext, the input key and the key derivation. With one return gone the
+decryption callback must still not be called, because the stage tests its
+record again just before it calls it.
+
 For each of these the test also builds a library without the protection and
 requires the unit test to fail, so a unit test that stopped exercising a
 refusal is caught. The test edits the source, so it models a branch that is
@@ -570,6 +583,9 @@ the Python side and silently leave the C validator behind.
      `oca_authentication_missing()` (`lib/secure_boot.c`), so that no
      stage passes without it. Add each of the check's refusals to
      `REFUSALS` in `tests/test_oca_c_validator_skipped_refusals.py`.
+     A payload check takes the stage's record, and ORs its result into
+     the record's refusals before the result is tested: see
+     `payload_record_t` in `lib/payload.c`.
    - Not validator-relevant: add the symbol to `NOT_REQUIRED_PREFIXES`
      in `sync_layout.py` with a one-line "why this is OK" comment.
 4. `make -C validators/oca check` and `pytest -m "not aws"` both

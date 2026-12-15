@@ -13,10 +13,20 @@ stage by requiring every vouching word, so the stage still refuses. The check
 that requires them, and the commit, each refuse twice, so neither rests on one
 return of its own.
 
+The payload stage records each result it tests, and works its own result and
+the word it writes out from that record. A payload check whose refusal does
+not return still leaves the stage refusing, and the word clear. So does a
+stage that takes a manifest with a payload for one with none.
+
+An encrypted payload is decrypted only after its checks. The stage tests its
+record again just before it calls the decryption callback, so a check whose
+refusal does not return still keeps the payload from the callback.
+
 Each test here takes the return out of one refusal in a copy of the library,
-builds the C unit tests against the copy, and requires the unit test that
-holds the outcome to pass all the same. This models the fault in the source.
-It says nothing about what a compiler makes of the source.
+or takes one branch whatever the manifest says. It builds the C unit tests
+against the copy, and requires the unit test that holds the outcome to pass
+all the same. This models the fault in the source. It says nothing about what
+a compiler makes of the source.
 """
 
 from __future__ import annotations
@@ -42,6 +52,9 @@ RETURNS_NOTHING_LEFT = (r"if \(left_to_verify != OCA_SECURE_TRUE\) \{\s*"
 RETURNS_ON_ONE_LINE = r"\s*if \((?P<result>\w+) != OCA_OK\) (?P<returned>return (?P=result);)"
 RETURNS_INCOMPLETE = (r"\s*if \(\w+ != 0u\) \{\s*"
                       r"(?P<returned>return OCA_FAIL_AUTHENTICATION_INCOMPLETE;)\s*\}")
+# The last payload check returns the chain's refusal, and an entry's if the
+# chain passed.
+RETURNS_CHAIN_OR_ENTRY = r"(?P<returned>return r != OCA_OK \? r : entry_verdict;)"
 
 SIGNATURE_HELD_BY = "test_a_signature_that_fails_is_never_recorded_as_authenticated"
 AUTHORIZATION_HELD_BY = "test_a_key_the_anchor_refuses_is_never_recorded_as_authorized"
@@ -52,6 +65,12 @@ PAYLOAD_STAGE_HELD_BY = (
     "test_a_payload_is_never_reported_for_a_manifest_that_is_not_authenticated")
 COMPLETE_HELD_BY = "test_a_complete_authentication_needs_every_word_that_vouches"
 COMMIT_HELD_BY = "test_commit_requires_every_word_that_vouches_for_the_manifest"
+PAYLOAD_CHECKS_HELD_BY = "test_a_payload_that_fails_a_check_is_never_recorded_as_verified"
+PAYLOAD_AUTHENTICATION_HELD_BY = (
+    "test_a_payload_is_never_recorded_as_verified_for_an_unauthenticated_manifest")
+PAYLOAD_ENCRYPTION_HELD_BY = "test_an_encrypted_payload_that_passes_is_recorded_as_verified"
+PAYLOAD_DECLARED_HELD_BY = "test_a_declared_payload_is_never_recorded_as_verified_unchecked"
+NEVER_DECRYPTED_HELD_BY = "test_an_encrypted_payload_a_check_refuses_is_never_decrypted"
 
 
 @dataclass(frozen=True)
@@ -109,6 +128,27 @@ COMMIT_FIRST_REFUSAL = Protection(
     "security_version.c", REFUSES_ON_THE_FIRST_READING, "    (void)first;\n")
 COMMIT_SECOND_REFUSAL = Protection(
     "security_version.c", REFUSES_ON_THE_SECOND_READING, "    (void)second;\n")
+
+# The payload stage works the word it writes, and its result, out from its
+# record of the checks. A library without the protection stores the pattern
+# and passes whatever reached the stage's last line.
+PAYLOAD_WORD_FROM_RECORD = Protection(
+    "payload.c", "ctx->payload_verified = oca_vouching_from_results(mismatch);",
+    "ctx->payload_verified = OCA_SECURE_TRUE;")
+PAYLOAD_RESULT_FROM_RECORD = Protection(
+    "payload.c", "oca_refusal_unless_zero(mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);",
+    "((void)mismatch, OCA_OK);")
+PAYLOAD_RECORD = (PAYLOAD_WORD_FROM_RECORD, PAYLOAD_RESULT_FROM_RECORD)
+
+# The stage tests its record again before it calls the decryption callback,
+# where a library without the protection calls it with whatever reached that
+# line.
+RECORD_TESTED_BEFORE_DECRYPTION = Protection(
+    "payload.c",
+    "    if (record->refusals != 0u) {\n"
+    "        return OCA_FAIL_PAYLOAD_NOT_VERIFIED;\n"
+    "    }\n",
+    "")
 
 
 @dataclass(frozen=True)
@@ -184,6 +224,72 @@ REFUSALS = [
             "const uint32_t second = oca_authentication_missing(ctx);",
             COMMIT_HELD_BY, (COMMIT_FIRST_REFUSAL,),
             refusal=RETURNS_INCOMPLETE, reach=100),
+    Refusal("encryption rule, in the payload stage", "payload.c",
+            "status = oca_check_payload_encryption_policy(body, cb, ctx);",
+            PAYLOAD_ENCRYPTION_HELD_BY, PAYLOAD_RECORD + (RECORD_TESTED_BEFORE_DECRYPTION,)),
+    Refusal("complete authentication, in the payload stage", "payload.c",
+            "status = oca_check_authentication_complete(body, cb, ctx);",
+            PAYLOAD_AUTHENTICATION_HELD_BY, PAYLOAD_RECORD),
+    Refusal("payload hash of a cleartext payload", "payload.c",
+            "payload_digest(cb, hash, size, payload, (size_t)hashed_len, digest)",
+            PAYLOAD_CHECKS_HELD_BY, PAYLOAD_RECORD, reach=300),
+    Refusal("payload hash chain", "payload.c",
+            "OCA_FAIL_PAYLOAD_HASH_CHAIN, record);",
+            PAYLOAD_CHECKS_HELD_BY, PAYLOAD_RECORD,
+            refusal=RETURNS_CHAIN_OR_ENTRY, reach=500,
+            in_its_place="return ((void)r, entry_verdict);"),
+    Refusal("entry hash", "payload.c",
+            "OCA_FAIL_PAYLOAD_HASH_CHAIN, record);",
+            PAYLOAD_CHECKS_HELD_BY, PAYLOAD_RECORD,
+            refusal=RETURNS_CHAIN_OR_ENTRY, reach=500, in_its_place="return r;"),
+    Refusal("checks of a declared payload, in the payload stage", "payload.c",
+            "declared_span, cb, &found, &record);",
+            PAYLOAD_CHECKS_HELD_BY, PAYLOAD_RECORD),
+    Refusal("encryption rule, before decryption", "payload.c",
+            "status = oca_check_payload_encryption_policy(body, cb, ctx);",
+            NEVER_DECRYPTED_HELD_BY, (RECORD_TESTED_BEFORE_DECRYPTION,)),
+    Refusal("complete authentication, before decryption", "payload.c",
+            "status = oca_check_authentication_complete(body, cb, ctx);",
+            NEVER_DECRYPTED_HELD_BY, (RECORD_TESTED_BEFORE_DECRYPTION,)),
+    Refusal("payload hash of an encrypted payload", "payload.c",
+            "payload_digest(cb, hash, size, ciphertext, (size_t)cipher_len, digest)",
+            NEVER_DECRYPTED_HELD_BY, (RECORD_TESTED_BEFORE_DECRYPTION,), reach=300),
+    Refusal("input key of an encrypted payload", "payload.c",
+            "r = input_key_status(body, &key_source, &secret_select);",
+            NEVER_DECRYPTED_HELD_BY, (RECORD_TESTED_BEFORE_DECRYPTION,)),
+    Refusal("key derivation of an encrypted payload", "payload.c",
+            "r = oca_kdf_status(kdf);",
+            NEVER_DECRYPTED_HELD_BY, (RECORD_TESTED_BEFORE_DECRYPTION,)),
+]
+
+
+@dataclass(frozen=True)
+class Decision:
+    """One branch in the library that leaves a check out.
+
+    `as_written` is its text in `source`, which occurs once, and `always_taken`
+    is what is there when the branch is taken whatever the manifest says.
+    `held_by` and `protections` are as for a Refusal.
+    """
+    name: str
+    source: str
+    as_written: str
+    always_taken: str
+    held_by: str
+    protections: tuple[Protection, ...]
+
+
+NO_PAYLOAD_IS_DECLARED = (
+    "    if (!encrypted && declared_span == 0u) {\n"
+    "        /* A cleartext manifest that declares no payload has nothing to\n"
+    "         * check. */\n"
+    "        record.verdict = OCA_VERDICT_NOT_DUE;\n")
+
+DECISIONS = [
+    Decision("no payload declared, in the payload stage", "payload.c",
+             NO_PAYLOAD_IS_DECLARED,
+             NO_PAYLOAD_IS_DECLARED.replace("!encrypted && declared_span == 0u", "true"),
+             PAYLOAD_DECLARED_HELD_BY, PAYLOAD_RECORD),
 ]
 
 # A refusal as the library writes one, for the tests of without_its_return().
@@ -211,6 +317,16 @@ def without_its_return(text: str, refusal: Refusal) -> str:
         f"{refusal.source}; if the {refusal.name} refusal moved or changed shape, update "
         f"REFUSALS rather than deleting the entry")
     return text[:found.start("returned")] + refusal.in_its_place + text[found.end("returned"):]
+
+
+def with_the_branch_taken(text: str, decision: Decision) -> str:
+    """`text` with one branch taken whatever the manifest says, as a fault at
+    its test leaves it."""
+    assert text.count(decision.as_written) == 1, (
+        f"the {decision.name} branch occurs {text.count(decision.as_written)} times in "
+        f"{decision.source} as DECISIONS writes it, not once; if the code changed, update "
+        f"DECISIONS rather than deleting the entry")
+    return text.replace(decision.as_written, decision.always_taken)
 
 
 def without_its_protection(text: str, protection: Protection) -> str:
@@ -273,6 +389,33 @@ def test_the_unit_tests_fail_a_library_without_the_protection(tmp_path, refusal)
     assert unit_test_outcomes(validator)[refusal.held_by] == "FAIL"
 
 
+@pytest.mark.parametrize("decision", DECISIONS, ids=[decision.name for decision in DECISIONS])
+def test_a_check_left_out_by_a_forced_branch_is_not_vouched_for(tmp_path, decision):
+    """With the branch always taken the stage leaves out a check that is due.
+    The stage must still not pass, and its word must not hold
+    OCA_SECURE_TRUE."""
+    validator = copy_of_the_validator(tmp_path / "validator")
+    source = validator / "lib" / decision.source
+    source.write_text(with_the_branch_taken(source.read_text(), decision))
+
+    assert unit_test_outcomes(validator)[decision.held_by] == "PASS"
+
+
+@pytest.mark.parametrize("decision", DECISIONS, ids=[decision.name for decision in DECISIONS])
+def test_the_unit_tests_fail_a_library_that_trusts_a_forced_branch(tmp_path, decision):
+    """The other half of the test above. A library without the decision's
+    protections, with the same branch always taken, passes the stage with the
+    check left out, and the unit test holding the outcome must report it."""
+    validator = copy_of_the_validator(tmp_path / "validator")
+    source = validator / "lib" / decision.source
+    source.write_text(with_the_branch_taken(source.read_text(), decision))
+    for protection in decision.protections:
+        unprotected = validator / "lib" / protection.source
+        unprotected.write_text(without_its_protection(unprotected.read_text(), protection))
+
+    assert unit_test_outcomes(validator)[decision.held_by] == "FAIL"
+
+
 def test_taking_out_a_return_leaves_the_rest_of_the_refusal():
     assert without_its_return(EXAMPLE_TEXT, EXAMPLE) == (
         "    oca_result_t r = check(body);\n"
@@ -306,6 +449,27 @@ def test_a_refusal_that_cannot_be_placed_is_reported(text):
     to update, and never passes by taking out nothing."""
     with pytest.raises(AssertionError, match="update REFUSALS"):
         without_its_return(text, EXAMPLE)
+
+
+EXAMPLE_DECISION = Decision("example", "example.c", "if (nothing_due) {", "if (true) {",
+                            "test_example", (EXAMPLE_PROTECTION,))
+
+
+def test_taking_a_branch_always_replaces_its_test():
+    assert with_the_branch_taken("    if (nothing_due) {\n        skip();\n    }\n",
+                                 EXAMPLE_DECISION) == (
+        "    if (true) {\n        skip();\n    }\n")
+
+
+@pytest.mark.parametrize("text", [
+    "    if (something_due) {\n",
+    "    if (nothing_due) {\n    }\n    if (nothing_due) {\n    }\n",
+], ids=["branch missing", "branch twice"])
+def test_a_branch_that_cannot_be_placed_is_reported(text):
+    """A decision the library no longer writes this way fails, naming the
+    entry to update, and never passes by forcing nothing."""
+    with pytest.raises(AssertionError, match="update DECISIONS"):
+        with_the_branch_taken(text, EXAMPLE_DECISION)
 
 
 def test_taking_out_a_protection_puts_what_a_library_without_it_has():

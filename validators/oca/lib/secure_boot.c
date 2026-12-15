@@ -442,6 +442,29 @@ oca_result_t oca_check_authentication_complete(
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 }
 
+oca_secure_bool_t oca_validation_verdict(const oca_validation_context_t *ctx)
+{
+    if (ctx == 0) {
+        return OCA_SECURE_FALSE;
+    }
+    /* Read through a volatile pointer, so the words are read from the context
+     * here and not taken from an earlier reading. */
+    const volatile oca_validation_context_t *record = ctx;
+    uint32_t missing = record->secure_boot_determined ^ OCA_SECURE_TRUE;
+    missing |= record->payload_verified ^ OCA_SECURE_TRUE;
+#if OCA_CFG_SECURE_BOOT_DISABLED
+    /* This build authenticates nothing, so secure boot must not be in force. */
+    missing |= record->secure_boot_enabled ^ OCA_SECURE_FALSE;
+#else
+    /* The mask is zero only for an exact OCA_SECURE_FALSE, so a corrupted
+     * determination still requires the authentication words. */
+    missing |= oca_mask_if_nonzero(record->secure_boot_enabled
+                                   ^ OCA_SECURE_FALSE)
+               & oca_authentication_missing(ctx);
+#endif
+    return (oca_secure_bool_t)(OCA_SECURE_TRUE ^ missing);
+}
+
 #if OCA_CFG_SECURE_BOOT_DISABLED
 oca_result_t oca_secure_boot_not_built(const uint8_t *body,
                                        const oca_callbacks_t *cb,

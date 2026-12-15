@@ -77,9 +77,16 @@ SECURE_BOOT_ONLY = {
     "oca_signature_digest_size",
     "oca_secure_boot_confirm_classes", "check_encrypted_payload",
     "read_class_revoke", "oca_secure_boot_confirm_skips", "oca_skip_evidence_mismatch",
-    "class_is_due", "oca_verdict_from_result", "oca_verdict_expected",
-    "oca_vouching_from_results", "oca_authentication_missing", "oca_mask_if_nonzero",
-    "oca_refusal_unless_zero",
+    "class_is_due", "oca_authentication_missing",
+}
+
+# What works out the payload stage's result and the verdict of a validation.
+# Every build contains it: a build without secure boot still checks a
+# cleartext payload.
+IN_EVERY_BUILD = {
+    "oca_validation_verdict", "payload_declared", "check_declared_payload",
+    "oca_verdict_from_result", "oca_verdict_expected", "oca_vouching_from_results",
+    "oca_mask_if_nonzero", "oca_refusal_unless_zero",
 }
 
 # The entry points of those checks, which every build defines: a build without
@@ -127,4 +134,6 @@ def test_a_build_without_secure_boot_compiles_its_checks_out(tmp_path):
     assert SECURE_BOOT_ONLY <= full, SECURE_BOOT_ONLY - full
     assert SECURE_BOOT_ONLY & hash_only == set()
     assert SECURE_BOOT_ENTRY_POINTS <= hash_only
+    assert IN_EVERY_BUILD <= hash_only, IN_EVERY_BUILD - hash_only
+    assert IN_EVERY_BUILD <= full, IN_EVERY_BUILD - full
     assert hash_only - full == {"oca_secure_boot_not_built"}

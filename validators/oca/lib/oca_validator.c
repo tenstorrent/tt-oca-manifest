@@ -106,6 +106,7 @@ const char *oca_result_str(oca_result_t r)
                                                 return "SIGNATURE_NO_ALGORITHMS_AVAILABLE";
         case OCA_FAIL_AUTHENTICATION_INCOMPLETE:
                                                 return "AUTHENTICATION_INCOMPLETE";
+        case OCA_FAIL_PAYLOAD_NOT_VERIFIED:     return "PAYLOAD_NOT_VERIFIED";
     }
     return "UNKNOWN";
 }
@@ -209,6 +210,7 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_skip_pqc                = OCA_SECURE_FALSE;
     ctx->secure_boot_authenticated           = OCA_SECURE_FALSE;
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
+    ctx->payload_verified                    = OCA_SECURE_FALSE;
     ctx->manifest_digest_type                = 0u;
     ctx->manifest_digest_body                = 0;
 #if !OCA_CFG_SECURE_BOOT_DISABLED

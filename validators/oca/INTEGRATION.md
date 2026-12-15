@@ -253,8 +253,8 @@ once its manifest's signature verifies (see
 The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
-decryption. Measured for rv32imc at `-Os`, that is about 5.7 KB of the default
-build's 14.2 KB. The entry points of those checks remain, so code that composes
+decryption. Measured for rv32imc at `-Os`, that is about 5.8 KB of the default
+build's 14.7 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
 in force it has nothing to do and returns `OCA_OK`; while it is in force, it
@@ -609,6 +609,10 @@ oca_check_payload_at(body, payload, span, &cb, &vctx,   /* verify the copy, and 
                      &plaintext);                       /*   learn where it is  */
 ```
 
+Either way, a boot path then tests `oca_validation_verdict()` on the context
+before it acts on the bundle. See
+[Test the verdict as well as the result](#test-the-verdict-as-well-as-the-result).
+
 | | whole-bundle | staged |
 |---|---|---|
 | Bundle lives in | trusted memory already | external storage |
@@ -645,7 +649,8 @@ if (oca_peek_manifest(flash + manifest_addr, avail, &pk) != OCA_OK) return REFUS
  *    determination, and whether a signature check actually ran and passed. It is
  *    caller-owned because steps 5 and 6 happen in separate calls and both need
  *    to know: step 5 to release plaintext, step 6 to confirm the commit against
- *    the same determination this step decided on. */
+ *    the same determination this step decided on. Step 5 also records its own
+ *    outcome there, which the verdict reads. */
 oca_validation_context_t vctx;
 oca_validation_context_init(&vctx);
 
@@ -694,6 +699,13 @@ if (oca_check_payload_at(body, payload, payload_span, &cb, &vctx,
                          &plaintext) != OCA_OK)
     return REFUSE;
 
+/*    Then test the verdict. It is a second test, of what the stages recorded
+ *    in the context, and it does not depend on the result just tested. Run
+ *    step 5 for a manifest that declares no payload too: the verdict requires
+ *    the record that step leaves. */
+if (oca_validation_verdict(&vctx) != OCA_SECURE_TRUE)
+    return REFUSE;
+
 /* 6. The plaintext is wherever your callback put it — the library does not
  *    retain that pointer. Walk the TOC there, stage the images, then commit.
  *    A failed commit leaves the image valid but the device state un-advanced:
@@ -740,8 +752,60 @@ What follows for your code:
   step.
 - **Still test every result.** The check is a second line behind your own
   tests, not a replacement for them. It does not cover the payload step's own
-  result: a payload whose digest fails is refused by that step alone.
+  result. The verdict, described next, does.
 - **Composing by hand, call it last**, after `oca_check_signature()`.
+
+### Test the verdict as well as the result
+
+`OCA_OK` is zero, and your test of the payload step's result is one branch. A
+fault that skips that branch boots a payload the step refused. So the payload
+step also records its outcome in the validation context, in `payload_verified`,
+and `oca_validation_verdict()` gives you a second thing to test:
+
+```c
+if (oca_check_payload_at(body, payload, payload_span, &cb, &vctx,
+                         &plaintext) != OCA_OK)
+    return REFUSE;
+if (oca_validation_verdict(&vctx) != OCA_SECURE_TRUE)
+    return REFUSE;
+```
+
+The verdict is `OCA_SECURE_TRUE` only when the context records a secure-boot
+determination, a payload step that passed, and, unless the determination is an
+exact "not in force", every word a complete authentication requires. It reads
+the context and nothing else, and calls no callback.
+
+The payload step does not store a "passed" value on its way out. It ORs the
+result of each digest comparison, and of each check it composes, into a record
+before it tests that result. At the end it works both `payload_verified` and
+its own `OCA_OK` out from the record. A check whose refusal did not stop the
+step therefore still leaves the step refusing, with
+`OCA_FAIL_PAYLOAD_NOT_VERIFIED`, and the word clear.
+
+For an encrypted payload the step also tests the record just before it calls
+`decrypt_payload`, and refuses with the same code. Your callback is therefore
+not called for ciphertext that failed its hash, or for a manifest the
+encryption rule or the authentication check refused, when one of those
+refusals is skipped.
+
+What follows for your code:
+
+- **Test both, and test for the exact value.** Compare the verdict with
+  `OCA_SECURE_TRUE`. Any other value means the validation did not pass, and it
+  need not be `OCA_SECURE_FALSE`.
+- **Run the payload step for every manifest.** A manifest that declares no
+  payload passes the step with nothing to check, and the step records that.
+  Without that record the verdict is not `OCA_SECURE_TRUE`. Call
+  `oca_check_payload_at()` with a NULL payload and a length of zero when
+  `oca_locate_payload()` reports no payload.
+- **Give `oca_validate()` a context.** With `NULL` it uses a context of its
+  own, and there is no verdict for you to read afterwards.
+- **The payload step writes to the context.** `oca_check_payload_at()` and
+  `oca_check_payload()` take it as a writable pointer, and clear
+  `payload_verified` on entry.
+- **What it does not cover.** A digest callback that returns the wrong digest,
+  and a comparison whose own answer is corrupted, are recorded as a pass. The
+  verdict costs an attacker a second fault. It does not make one check immune.
 
 ### Encryption requires confirmed secure boot
 
@@ -884,9 +948,20 @@ oca_result_t r = oca_validate(bundle, bundle_len, &cb, NULL, &plaintext);  /* bo
 if (r != OCA_OK) { /* refuse to boot */ }
 ```
 
-Pass an initialized `oca_validation_context_t` instead of `NULL` if you will
-commit device state afterwards: the commit reads what the validation recorded
-there.
+`NULL` suits host tooling. A boot path passes an initialized
+`oca_validation_context_t` instead, for two reasons. The commit of device
+state reads what the validation recorded there. So does the verdict, which a
+boot path tests as well as the result:
+
+```c
+oca_validation_context_t vctx;
+oca_validation_context_init(&vctx);
+
+if (oca_validate(bundle, bundle_len, &cb, &vctx, &plaintext) != OCA_OK)
+    return REFUSE;
+if (oca_validation_verdict(&vctx) != OCA_SECURE_TRUE)
+    return REFUSE;
+```
 
 ## Reading the payload after validation
 
@@ -1523,6 +1598,15 @@ Changes an existing integration should check. Most show only at run time.
   reporters once more. Code that called either with `NULL`, or with a context
   it had only initialized, must pass the one `oca_validate_manifest()` filled
   in for the same body. `oca_validate()` is unaffected.
+- **The payload step writes to its context.** `oca_check_payload_at()` and
+  `oca_check_payload()` take `oca_validation_context_t *`, no longer a pointer
+  to `const`. They record their outcome in its `payload_verified` word. Code
+  that held the context through a pointer to `const` passes a writable one.
+- **A verdict to test, and one more result code.** After the payload step, a
+  boot path tests `oca_validation_verdict()` as well as the result; see
+  [Test the verdict as well as the result](#test-the-verdict-as-well-as-the-result).
+  The payload step can return `OCA_FAIL_PAYLOAD_NOT_VERIFIED`, which a `switch`
+  over `oca_result_t` with no `default` needs a case for.
 - **A last check, and its result code.** `oca_check_authentication_complete()`
   ends `oca_validate_manifest()`; a hand-composed sequence calls it after
   `oca_check_signature()`. It returns `OCA_FAIL_AUTHENTICATION_INCOMPLETE`,

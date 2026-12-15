@@ -50,6 +50,9 @@ extern "C" {
 /* the body size, so it cannot boot an image whose payload sits       */
 /* at an arbitrary flash offset.                                      */
 /*                                                                    */
+/* Either way, a boot path then tests oca_validation_verdict() on     */
+/* the context: what the stages recorded, as well as their result.    */
+/*                                                                    */
 /* Full treatment: INTEGRATION.md, "Choosing an entry point".         */
 /* Reference implementation: test/main.c                              */
 /* validate_from_storage(), run by `make check`.                      */
@@ -440,7 +443,20 @@ enum oca_result {
      *  that did not come from a manifest stage that passed. Pass the context
      *  that a successful oca_validate_manifest() filled in for the same
      *  body. */
-    OCA_FAIL_AUTHENTICATION_INCOMPLETE  = 43
+    OCA_FAIL_AUTHENTICATION_INCOMPLETE  = 43,
+    /** The payload stage's record does not show that every payload check
+     *  passed.
+     *
+     *  The stage records the result of each check as it runs. It tests that
+     *  record before it calls the decryption callback, and works its OCA_OK
+     *  out from the record at the end. Reaching the callback, or the last
+     *  line, is not enough.
+     *
+     *  A validation that runs to completion never produces it: the check that
+     *  failed has already reported its own code. It is reported when a
+     *  check's refusal did not stop the stage, or when the manifest's payload
+     *  fields changed while the stage ran. Treat it as any other refusal. */
+    OCA_FAIL_PAYLOAD_NOT_VERIFIED       = 44
 };
 
 /**
@@ -748,6 +764,19 @@ typedef struct oca_validation_context {
      *  provisioned as non-secure is being asked to run a manifest built for
      *  secure parts, and the manifest wins. */
     oca_secure_bool_t secure_boot_device_disabled;
+    /** The payload stage ran for this manifest and passed. Every check of the
+     *  declared payload passed, or the manifest declares no payload.
+     *
+     *  Written by oca_check_payload_at(), and so by oca_check_payload() and
+     *  oca_validate(). It is not a stored OCA_SECURE_TRUE. The stage works it
+     *  out from the result of each check it ran, so a check whose refusal did
+     *  not stop the stage leaves a word that is not OCA_SECURE_TRUE. The stage
+     *  clears the word on entry, and oca_validate_manifest() clears it with
+     *  the rest of the context.
+     *
+     *  It says nothing about the manifest's authentication. Read it through
+     *  oca_validation_verdict(), which requires the other words as well. */
+    oca_secure_bool_t payload_verified;
     /** The digest of the signed region, as the hash callback computed it for
      *  oca_check_manifest_hash(). Kept so that oca_check_signature() can hand
      *  it to the verifier, and the region is hashed once.
@@ -2954,8 +2983,10 @@ oca_result_t oca_check_authentication_complete(
  * @param[in] body_length  Total size of @p body, validated internally.
  * @param[in] cb           Callback table; cb->hash always, cb->decrypt_payload
  *                         when the payload is encrypted.
- * @param[in] ctx          The context the manifest stage filled in for
+ * @param[in,out] ctx      The context the manifest stage filled in for
  *                         @p body. Required: see oca_check_payload_at().
+ *                         Its `payload_verified` word is cleared on entry and
+ *                         written when the stage passes.
  * @param[out] out_plaintext     Receives the validated plaintext location and
  *                               recovered length. Written ONLY when this
  *                               function returns OCA_OK, so a caller is never
@@ -2982,14 +3013,16 @@ oca_result_t oca_check_authentication_complete(
  *         digest or decryption;
  *         OCA_FAIL_PAYLOAD_HASH, OCA_FAIL_DECRYPT, OCA_FAIL_PAYLOAD_TOC,
  *         OCA_FAIL_PAYLOAD_TOO_MANY_IMAGES, OCA_FAIL_PAYLOAD_HASH_CHAIN,
- *         OCA_FAIL_PAYLOAD_ENTRY_HASH — or the magic or variant failure from
- *         resolving @p body.
+ *         OCA_FAIL_PAYLOAD_ENTRY_HASH; OCA_FAIL_PAYLOAD_NOT_VERIFIED when the
+ *         stage reached the decryption callback, or its end, without a record
+ *         that every check passed —
+ *         or the magic or variant failure from resolving @p body.
  */
 oca_result_t oca_check_payload(
     const uint8_t *body,
     size_t         body_length,
     const oca_callbacks_t *cb,
-    const oca_validation_context_t *ctx,
+    oca_validation_context_t *ctx,
     oca_payload_plaintext_t *out_plaintext);
 
 /* ------------------------------------------------------------------ */
@@ -3269,6 +3302,11 @@ oca_result_t oca_locate_payload(const uint8_t *body,
  * not, and whether or not the manifest declares a payload. A caller that
  * carried on past oca_validate_manifest()'s refusal is refused again here.
  *
+ * The stage records what it found in @p ctx, in `payload_verified`. That
+ * word and this function's OCA_OK are both worked out from the result of
+ * each check the stage ran, so neither comes from reaching the last line. A
+ * caller tests the result, and then tests oca_validation_verdict().
+ *
  * @param[in] body         Whole variant body, already authenticated.
  * @param[in] payload      The staged payload bytes. Need not adjoin @p body.
  * @param[in] payload_len  Length of @p payload.
@@ -3276,10 +3314,13 @@ oca_result_t oca_locate_payload(const uint8_t *body,
  *                         cb->decrypt_payload when the payload is encrypted,
  *                         and the secure-boot reporters, which are consulted
  *                         again to confirm the recorded determination.
- * @param[in] ctx          The context oca_validate_manifest() filled in for
+ * @param[in,out] ctx      The context oca_validate_manifest() filled in for
  *                         @p body. Required on every part: whether secure boot
  *                         is in force is read from it, so NULL, or a context
- *                         no determination has settled, is refused.
+ *                         no determination has settled, is refused. Its
+ *                         `payload_verified` word is cleared on entry, and
+ *                         holds OCA_SECURE_TRUE afterwards only when the stage
+ *                         passed.
  * @param[out] out_plaintext  Receives the validated plaintext location and
  *                            recovered length. Written ONLY on OCA_OK, so a
  *                            caller is never handed a location the payload
@@ -3287,6 +3328,10 @@ oca_result_t oca_locate_payload(const uint8_t *body,
  *                            the report and changes no verdict.
  * @retval OCA_OK                          Payload validated, or the manifest
  *                                         declares no payload.
+ * @retval OCA_FAIL_PAYLOAD_NOT_VERIFIED   The stage reached the decryption
+ *                                         callback, or its end, and its
+ *                                         record does not show that every
+ *                                         check passed.
  * @retval OCA_FAIL_INVALID_ARG            @p body, @p payload, or @p cb was NULL.
  * @retval OCA_FAIL_TRUNCATED              @p payload_len is short of what the
  *                                         manifest declares.
@@ -3314,8 +3359,44 @@ oca_result_t oca_check_payload_at(
     const uint8_t *payload,
     size_t         payload_len,
     const oca_callbacks_t *cb,
-    const oca_validation_context_t *ctx,
+    oca_validation_context_t *ctx,
     oca_payload_plaintext_t *out_plaintext);
+
+/**
+ * @brief The verdict of a validation, as a hardened word.
+ *
+ * A stage reports through its result, and OCA_OK is zero. The caller's test
+ * of that result is one branch, and a fault that skips it carries a refused
+ * bundle on. This function gives the caller a second thing to test. It does
+ * not depend on any result: it reads what the stages recorded in @p ctx.
+ *
+ * It answers OCA_SECURE_TRUE only when @p ctx records all of these:
+ *   - a secure-boot determination;
+ *   - unless that determination is an exact "not in force", a complete
+ *     authentication of the manifest: every word
+ *     oca_check_authentication_complete() requires;
+ *   - a payload stage that passed, in `payload_verified`.
+ *
+ * Call it after the payload stage, and act on the bundle only when that
+ * stage returned OCA_OK and this returns OCA_SECURE_TRUE. Run the payload
+ * stage for a manifest that declares no payload as well. The stage then
+ * records that there was nothing to check, and this function requires that
+ * record.
+ *
+ * It reads @p ctx and nothing else. It does not ask the device again whether
+ * secure boot is in force: the payload stage does that before it writes its
+ * word. The answer is worked out without a branch.
+ *
+ * A build that declares `[secure_boot] disabled` can authenticate nothing.
+ * There it answers OCA_SECURE_TRUE only for a context that records secure
+ * boot as not in force.
+ *
+ * @param[in] ctx  The context the validation filled in. Read, never written.
+ * @return OCA_SECURE_TRUE when the validation passed. Any other value when it
+ *         did not, and that value need not be OCA_SECURE_FALSE, so test for
+ *         equality with OCA_SECURE_TRUE. OCA_SECURE_FALSE for a NULL @p ctx.
+ */
+oca_secure_bool_t oca_validation_verdict(const oca_validation_context_t *ctx);
 
 /**
  * @brief Locate the stored payload region that follows the manifest body.
@@ -3601,6 +3682,8 @@ oca_result_t oca_validate_manifest(
  *                         needs the determination this validation made — without
  *                         it the commit would have to determine afresh, at a
  *                         different moment from the decision it is committing.
+ *                         Supply one as well to test
+ *                         oca_validation_verdict() after this returns.
  * @param[out] out_plaintext  Receives the validated plaintext location and
  *                            recovered length — where the payload's images are.
  *                            Written ONLY on OCA_OK, so a caller is never handed

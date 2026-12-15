@@ -123,8 +123,11 @@ int main(int argc, char **argv)
 
     g_callbacks.hash            = fixed_hash;
     g_callbacks.decrypt_payload = recording_decrypt;
+    payload_record_t record;
+    record.refusals = 0u;
+    record.verdict  = 0u;
     const oca_result_t result = check_encrypted_payload(
-        g_ciphertext, sizeof g_ciphertext, g_body, &g_callbacks, NULL);
+        g_ciphertext, sizeof g_ciphertext, g_body, &g_callbacks, NULL, &record);
     printf("%s %u %u %u %u %u\n", oca_result_str(result), g_decrypt_calls,
            (unsigned)g_received.cipher, (unsigned)g_received.kdf,
            (unsigned)g_received.key_source, (unsigned)g_received.secret_select);
