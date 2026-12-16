@@ -351,8 +351,10 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * public-key operation. An encrypted payload declared on a part where secure
      * boot is not in force cannot boot, and finding that out here costs nothing.
      *
-     * Necessary but not sufficient — the confirmed form runs at the end, once
-     * the signature has actually been checked. */
+     * Necessary but not sufficient. The payload stage applies the confirmed
+     * form, oca_check_payload_encryption_policy(), before it reads a payload
+     * byte, and the requirement that ends this stage demands the word that
+     * rule reads. */
     r = oca_check_payload_encryption_precondition(body, cb, vctx);
     if (r != OCA_OK) return r;
 
@@ -453,14 +455,6 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
     r = oca_check_security_version(body, cb, vctx);
     if (r != OCA_OK) return r;
 #endif
-
-    /* Once authentication is settled, an encrypted payload requires
-     * CONFIRMED secure boot, not merely enabled. Reads what oca_check_signature
-     * recorded rather than re-deriving it, so a sequence that never reached the
-     * signature check is refused exactly like one on a non-secure device. It
-     * runs after the signature check for that reason. */
-    r = oca_check_payload_encryption_policy(body, cb, vctx);
-    if (r != OCA_OK) return r;
 
     /* The stage's result is this check's result. Each refusal above is one
      * branch, so reaching this line does not mean the manifest passed. Under

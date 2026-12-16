@@ -12056,6 +12056,36 @@ TEST(test_an_encrypted_payload_a_check_refuses_is_never_decrypted)
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
 }
 
+/* The manifest stage refuses an encrypted payload on a part without secure
+ * boot, and the payload stage refuses it again for itself. The second refusal
+ * keeps the payload from the decryption callback when the first one does not
+ * stop the whole-bundle validation.
+ * tests/test_oca_c_validator_skipped_refusals.py runs this against a library
+ * whose manifest stage runs on past its refusal. */
+TEST(test_an_encrypted_payload_without_secure_boot_is_never_decrypted)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
+    uint8_t ph[32]; memset(ph, 0x5A, 32);
+    uint8_t chain[32]; memset(chain, 0, 32);
+    build_encrypted_bundle(buf, ph, chain);
+    /* The digest stub answers all-zero for the manifest. */
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, 32);
+    build_plaintext_toc();
+    payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
+    oca_callbacks_t cb;
+    payload_cb(&cb, decrypt_ok);
+    cb.is_secure_boot_active = sb_inactive_cb;
+
+    oca_validation_context_t ctx;
+    oca_payload_plaintext_t pt;
+    memset(&pt, 0, sizeof pt);
+    g_fx.decrypt_calls = 0;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, &pt) != OCA_OK);
+    ASSERT_EQ_INT(g_fx.decrypt_calls, 0);
+    ASSERT_TRUE(pt.bytes == NULL);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+}
+
 /* A manifest that declares no payload passes the stage with nothing to check,
  * and the stage records that. No digest is taken. */
 TEST(test_a_manifest_with_no_payload_is_recorded_as_verified)
@@ -13132,6 +13162,8 @@ int main(int argc, char **argv)
                 test_an_encrypted_payload_that_passes_is_recorded_as_verified);
     RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
                 test_an_encrypted_payload_a_check_refuses_is_never_decrypted);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
+                test_an_encrypted_payload_without_secure_boot_is_never_decrypted);
     RUN_TEST_IF(CFG_CLASSIC, test_a_manifest_with_no_payload_is_recorded_as_verified);
     RUN_TEST_IF(CFG_CLASSIC,
                 test_a_payload_that_fails_a_check_is_never_recorded_as_verified);

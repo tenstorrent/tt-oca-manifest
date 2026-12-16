@@ -85,6 +85,8 @@ PAYLOAD_AUTHENTICATION_HELD_BY = (
 PAYLOAD_ENCRYPTION_HELD_BY = "test_an_encrypted_payload_that_passes_is_recorded_as_verified"
 PAYLOAD_DECLARED_HELD_BY = "test_a_declared_payload_is_never_recorded_as_verified_unchecked"
 NEVER_DECRYPTED_HELD_BY = "test_an_encrypted_payload_a_check_refuses_is_never_decrypted"
+WITHOUT_SECURE_BOOT_HELD_BY = (
+    "test_an_encrypted_payload_without_secure_boot_is_never_decrypted")
 
 
 @dataclass(frozen=True)
@@ -176,6 +178,12 @@ RECORD_TESTED_BEFORE_DECRYPTION = Protection(
     "    }\n",
     "")
 
+# The payload stage applies the encryption rule for itself, where a library
+# without the protection relies on the manifest stage having refused.
+PAYLOAD_STAGE_ENCRYPTION_RULE = Protection(
+    "payload.c", "status = oca_check_payload_encryption_policy(body, cb, ctx);",
+    "status = OCA_OK;")
+
 # The posture check makes each of its decisions on a branch. It works the
 # same decisions out a second time from the values themselves, where a library
 # without the protection has only the branches.
@@ -250,6 +258,10 @@ REFUSALS = [
     Refusal("PQC cohort", "signature_posture.c",
             "ctx->secure_boot_enforce_pqc, pqc_disabled);",
             POSTURE_HELD_BY, (POSTURE_FROM_RESULTS,)),
+    Refusal("encryption rule, in the manifest stage", "oca_validator.c",
+            "r = oca_check_payload_encryption_precondition(body, cb, vctx);",
+            WITHOUT_SECURE_BOOT_HELD_BY, (PAYLOAD_STAGE_ENCRYPTION_RULE,),
+            refusal=RETURNS_ON_ONE_LINE, reach=60, in_its_place="(void)0;"),
     Refusal("signature check, in the manifest stage", "oca_validator.c",
             "r = oca_check_signature(body, cb, vctx);",
             MANIFEST_STAGE_HELD_BY, (MANIFEST_STAGE_GATE,),

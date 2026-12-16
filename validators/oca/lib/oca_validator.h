@@ -2869,8 +2869,12 @@ oca_result_t oca_check_payload_algorithms(const uint8_t *body);
  * The encryption control bit is the sole trigger: neither a zero-length payload
  * nor a stray encryption_type changes whether this rule applies.
  *
- * Compose it after oca_check_signature(), because it reads what that check
- * recorded. Only oca_check_authentication_complete() follows it.
+ * The payload stage runs it before it reads a payload byte. The manifest
+ * stage does not: there it could refuse only a manifest that
+ * oca_check_payload_encryption_precondition() or
+ * oca_check_authentication_complete() refuses as well. A sequence composed by
+ * hand calls it after oca_check_signature(), because it reads what that check
+ * recorded.
  *
  * @param[in] body  Whole variant body. See the length contract above.
  * @param[in] cb    Callback table. Unused today; accepted for signature
@@ -3627,8 +3631,6 @@ oca_result_t oca_commit_security_state(
  *     revoked key is never exercised;
  *   - oca_check_security_version() runs BEFORE the signature as a cheap early
  *     reject, and again after it by default;
- *   - oca_check_payload_encryption_policy() runs after the signature, because
- *     it reads what oca_check_signature() recorded;
  *   - oca_check_authentication_complete() runs LAST, and its result is this
  *     function's result. Under secure boot it requires every word the checks
  *     above record, so the stage does not pass just by reaching its end.

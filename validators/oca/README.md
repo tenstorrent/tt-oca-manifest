@@ -213,7 +213,10 @@ with the helpers in `lib/oca_verdict.h`.
 
 The same test takes out the return where the manifest stage stops at a failed
 signature check, and where `oca_validate()` stops at a manifest stage that
-refused. Neither stage may then pass the manifest:
+refused. It also takes out the return where the manifest stage stops at an
+encrypted payload on a part without secure boot. The payload stage applies
+that rule again for itself, so the decryption callback is still not called.
+Neither stage may then pass the manifest:
 `oca_check_authentication_complete()` ends the manifest stage and opens the
 payload stage, and requires every one of those words. Its own two refusals,
 and the commit's two, are taken out one at a time as well.
