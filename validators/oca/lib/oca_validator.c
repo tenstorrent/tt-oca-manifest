@@ -482,12 +482,13 @@ oca_result_t oca_validate(const uint8_t *body,
      * elsewhere runs oca_validate_manifest(), then oca_locate_payload(), then
      * oca_check_payload_at().
      *
-     * The context is OPTIONAL. A whole-bundle consumer needs no seam between
-     * the two VALIDATION stages and can pass NULL, leaving this function to own
-     * the determination. oca_commit_security_state() is a third step, after
-     * both, and needs the determination this validation made: supplying a
-     * context is how a caller that intends to commit gets one without a second,
-     * separately timed determination.
+     * The context is the caller's record of the validation. With NULL this
+     * function owns one, every check runs the same way, and the record is gone
+     * when it returns. Two later steps read that record, so a boot path
+     * supplies a context. oca_validation_verdict() reads what both stages
+     * recorded. oca_commit_security_state() confirms against the determination
+     * this validation made, and would otherwise need a second one, made at a
+     * different moment.
      *
      * This is still not where a plaintext report belongs: out_plaintext stays a
      * separate out-parameter because a field on the context would be filled and

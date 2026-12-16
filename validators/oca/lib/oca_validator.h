@@ -52,6 +52,8 @@ extern "C" {
 /*                                                                    */
 /* Either way, a boot path then tests oca_validation_verdict() on     */
 /* the context: what the stages recorded, as well as their result.    */
+/* oca_validate() leaves that record only in a context the caller     */
+/* supplies, so a boot path does not pass it NULL.                    */
 /*                                                                    */
 /* Full treatment: INTEGRATION.md, "Choosing an entry point".         */
 /* Reference implementation: test/main.c                              */
@@ -3377,6 +3379,15 @@ oca_result_t oca_check_payload_at(
  *     oca_check_authentication_complete() requires;
  *   - a payload stage that passed, in `payload_verified`.
  *
+ * It speaks only for the checks that leave such a record. The manifest
+ * stage's other checks report through their result alone. Those are its
+ * checks of the manifest's framing, hash and field values and of the signing
+ * description, and its checks against the device: hardware identity,
+ * lifecycle, version range, ROOT key revocation and the security version.
+ * When one of them refuses and the stage does not stop there, this function
+ * does not see it. It is a second test beside the result, and does not
+ * replace the first.
+ *
  * Call it after the payload stage, and act on the bundle only when that
  * stage returned OCA_OK and this returns OCA_SECURE_TRUE. Run the payload
  * stage for a manifest that declares no payload as well. The stage then
@@ -3392,9 +3403,10 @@ oca_result_t oca_check_payload_at(
  * boot as not in force.
  *
  * @param[in] ctx  The context the validation filled in. Read, never written.
- * @return OCA_SECURE_TRUE when the validation passed. Any other value when it
- *         did not, and that value need not be OCA_SECURE_FALSE, so test for
- *         equality with OCA_SECURE_TRUE. OCA_SECURE_FALSE for a NULL @p ctx.
+ * @return OCA_SECURE_TRUE when @p ctx records everything listed above. Any
+ *         other value when it does not, and that value need not be
+ *         OCA_SECURE_FALSE, so test for equality with OCA_SECURE_TRUE.
+ *         OCA_SECURE_FALSE for a NULL @p ctx.
  */
 oca_secure_bool_t oca_validation_verdict(const oca_validation_context_t *ctx);
 
@@ -3546,9 +3558,14 @@ oca_result_t oca_toc_image_at(
  *                                           fields. Nothing was written.
  * @return Otherwise the magic or variant failure from resolving @p body.
  *
- * @warning Call this ONLY after oca_validate() returned OCA_OK for @p body —
- *          authenticate before update. A failed commit does not retroactively
- *          invalidate the manifest.
+ * @warning Call this only after the whole validation of @p body passed: the
+ *          payload stage returned OCA_OK and oca_validation_verdict() is
+ *          OCA_SECURE_TRUE. This function requires the manifest's
+ *          authentication and not the payload stage's record, so that order
+ *          is the caller's to keep. A commit made before the payload is
+ *          checked advances device state for a bundle whose payload may then
+ *          be refused. A failed commit does not retroactively invalidate the
+ *          manifest.
  * @warning Determining afresh here instead of passing the validation's context
  *          is available and discouraged: it is a second determination, taken at
  *          a different moment from the one the validation was decided on, which
@@ -3675,15 +3692,16 @@ oca_result_t oca_validate_manifest(
  *                         in one buffer.
  * @param[in] body_length  Total size of @p body.
  * @param[in] cb           Callback table.
- * @param[in,out] ctx      Optional. NULL uses an internal context and behaves
- *                         exactly as before this parameter existed. Supply one
- *                         when the caller intends to follow a successful
- *                         validation with oca_commit_security_state(), which
- *                         needs the determination this validation made — without
- *                         it the commit would have to determine afresh, at a
+ * @param[in,out] ctx      The caller's record of this validation. A boot path
+ *                         supplies one. oca_validation_verdict() reads it
+ *                         after this returns. oca_commit_security_state()
+ *                         needs the determination it holds: without it the
+ *                         commit would have to determine afresh, at a
  *                         different moment from the decision it is committing.
- *                         Supply one as well to test
- *                         oca_validation_verdict() after this returns.
+ *                         NULL uses an internal context. Every check runs the
+ *                         same way, and the caller is left with the result
+ *                         alone: no verdict to test and nothing to commit
+ *                         with. That suits a host tool.
  * @param[out] out_plaintext  Receives the validated plaintext location and
  *                            recovered length — where the payload's images are.
  *                            Written ONLY on OCA_OK, so a caller is never handed
@@ -3692,7 +3710,9 @@ oca_result_t oca_validate_manifest(
  *                            verdict. Supplied for a cleartext payload as well
  *                            as an encrypted one, so finding the images does not
  *                            require asking which it was.
- * @retval OCA_OK  Every check passed; the bundle may be booted.
+ * @retval OCA_OK  Every check passed. A boot path acts on the bundle only
+ *                 when oca_validation_verdict() on @p ctx is OCA_SECURE_TRUE
+ *                 as well.
  * @return Otherwise the result of the first failing check — everything
  *         oca_validate_manifest() can return, followed by the payload-stage
  *         codes oca_check_payload() documents.

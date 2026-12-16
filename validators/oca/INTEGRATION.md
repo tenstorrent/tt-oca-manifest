@@ -594,7 +594,7 @@ live, not how much checking you get.
 followed by its payload.
 
 ```c
-oca_validate(bundle, bundle_len, &cb, NULL, &plaintext);
+oca_validate(bundle, bundle_len, &cb, &vctx, &plaintext);
 ```
 
 **Staged**: four calls, with the manifest and then the payload copied out of
@@ -786,7 +786,9 @@ For an encrypted payload the step also tests the record just before it calls
 `decrypt_payload`, and refuses with the same code. Your callback is therefore
 not called for ciphertext that failed its hash, or for a manifest the
 encryption rule or the authentication check refused, when one of those
-refusals is skipped.
+refusals is skipped. The step also compares each digest twice, and the record
+takes both answers. One comparison that wrongly finds a match is therefore not
+enough to pass a digest, or to reach your callback.
 
 What follows for your code:
 
@@ -803,9 +805,18 @@ What follows for your code:
 - **The payload step writes to the context.** `oca_check_payload_at()` and
   `oca_check_payload()` take it as a writable pointer, and clear
   `payload_verified` on entry.
-- **What it does not cover.** A digest callback that returns the wrong digest,
-  and a comparison whose own answer is corrupted, are recorded as a pass. The
-  verdict costs an attacker a second fault. It does not make one check immune.
+- **What it does not cover.** The verdict speaks only for the checks that
+  leave a record in the context: the determination, the words a complete
+  authentication requires, and the payload step. The manifest step's other
+  checks report through their result alone. Those are its checks of the
+  manifest's framing, hash and field values and of the signing description,
+  and its checks against the device: hardware identity, lifecycle, version
+  range, ROOT key revocation and the security version. If a fault carries the
+  manifest step past one of those refusals, the verdict does not see it. A
+  digest callback that returns the wrong digest is recorded as a pass, and so
+  are two wrong comparisons of the same digest. For the checks it covers, the
+  verdict costs an attacker a second fault. It does not make any one check
+  immune.
 
 ### Encryption requires confirmed secure boot
 
@@ -980,7 +991,7 @@ validated plaintext location and its recovered length:
 oca_payload_plaintext_t plaintext;
 memset(&plaintext, 0, sizeof plaintext);
 
-if (oca_validate(bundle, bundle_len, &cb, NULL, &plaintext) != OCA_OK) {
+if (oca_validate(bundle, bundle_len, &cb, &vctx, &plaintext) != OCA_OK) {
     return REFUSE;                /* plaintext is untouched */
 }
 /* plaintext.bytes / plaintext.len — where the images are. */
@@ -1370,14 +1381,25 @@ not given the manifest step's context; `oca_validate()` and
 `oca_validate_manifest()` determine before anything that consumes it.
 
 **Advancing device state is a separate, explicit step.** Validation is
-read-only — it never writes device state. Once the manifest has passed, by
-either entry point, the integrator calls
+read-only — it never writes device state. Once the whole validation has
+passed, by either entry point, the integrator calls
 `oca_commit_security_state(body, &cb, &vctx)` — passing the context that
 validation produced, so the commit confirms against the same determination the
-decision was made on rather than taking a fresh one at a different moment. This
-is why `oca_validate()` takes an optional context: a whole-bundle caller that
-intends to commit needs one. It folds four values into device state, bitwise-ORing
-each into the stored value (setting bits only, never clearing):
+decision was made on rather than taking a fresh one at a different moment. A
+whole-bundle caller that intends to commit therefore gives `oca_validate()` a
+context.
+
+**Commit after the payload step and the verdict, not before.** The commit
+requires the manifest's authentication. It does not require the payload step's
+record, so the order is yours to keep. A commit made straight after the
+manifest step advances the security version and the revocations for a bundle
+whose payload may then be refused: an update torn in storage is one way to get
+there. The device can then be left with a new image that does not verify, and
+an older image that its stored security version now refuses. The
+[staged flow](#the-staged-flow) commits at its last step.
+
+The commit folds four values into device state, bitwise-ORing each into the
+stored value (setting bits only, never clearing):
 
 | Fold-in | Callbacks | Suppressed by |
 |---|---|---|
