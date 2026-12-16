@@ -726,7 +726,10 @@ read a payload byte, and `oca_commit_security_state()` requires the same words
 before it writes.
 
 This is a fault-injection defense, like the confirmed determination described
-under [Secure-boot device state](#secure-boot-device-state). Every check
+under [Secure-boot device state](#secure-boot-device-state).
+[HARDENING.md](HARDENING.md) gives the fault model behind it, the decisions
+it covers, and what to check when you compile the library for your target.
+Every check
 returns at its refusal, the manifest stage returns at the first check that
 refuses, and your own code returns when a stage refuses. Each of those is one
 branch. A fault that steps over one of them, or code that does not test a

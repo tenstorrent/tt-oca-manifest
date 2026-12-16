@@ -21,6 +21,7 @@ silicon can be exercised end-to-end on a developer laptop.
 validators/oca/
 ├── Makefile           # build orchestration (format-agnostic)
 ├── INTEGRATION.md     # how to build a consumer on lib/ (cited from the header)
+├── HARDENING.md       # the fault model, the hardening patterns and where each applies
 ├── lib/               # the freestanding library (vendor this directory
 │                      #   into a target firmware project)
 │   ├── oca_validator.h     # SOLE public header (format-agnostic API)
@@ -201,6 +202,11 @@ build without it, the driver prints `NOT RUN: <test> (needs ...)` and counts it
 apart from the `N/N passed` summary. Tests of each setting's off branch run in
 every build and check what it refuses instead. Under the default configuration
 every test runs.
+
+[HARDENING.md](HARDENING.md) describes the library's fault hardening as a whole:
+the faults it is built against, the criteria for where hardening applies, the
+patterns it uses and where each is applied. The paragraphs below say how that
+hardening is tested.
 
 pytest also builds the unit tests against copies of the library with the return
 taken out of one refusal at a time

@@ -39,6 +39,7 @@ them for keywords — a partial read costs far more time than a full one.
 | `README.md` | The manifest variants, installation, packing, YAML config field reference, signing authorities, secure boot, test organization |
 | `validators/oca/README.md` | Validator layout, build targets, the build configuration and its settings, the producer/consumer lock-step gates and what to do when you add a field |
 | `validators/oca/INTEGRATION.md` | Building a consumer on the library: vendoring, configuring the build, the callback table, the digest handed to the verifier, entry points, the staged boot flow, reaching the plaintext payload, walking the TOC, secure-boot device state, enabling PQC secure boot, upgrading to 0.7 |
+| `validators/oca/HARDENING.md` | Fault hardening in the validator library: the fault model, the criteria for where hardening applies and how much, the patterns and their shared code, where each is applied, and what holds on a compiled target |
 | [OCA boot manifest specification](https://www.openchipletatlas.org/specifications/oca/latest) | The format specification itself — the authority the producer and validator both implement. Owned and published by the Open Chiplet Atlas project, not maintained in this repository |
 | `validators/oca/lib/oca_validator.h` | The sole public C header; the API contract and every result code |
 | `src/oca/constants.py` | OCA offsets, lengths and enums — the **source of truth** the C layout headers mirror |
@@ -546,7 +547,9 @@ packer cannot write to be a listed format code point.
      `oca_validation_context_t *` and open with `oca_secure_boot_confirm()` rather than
      deriving the answer yourself, and compile its body out under
      `OCA_CFG_SECURE_BOOT_DISABLED`, returning `oca_secure_boot_not_built()` there as the
-     other secure-boot checks do. If the check records a context word that vouches for it,
+     other secure-boot checks do. Whether the check needs fault hardening, and which
+     pattern, is decided by `validators/oca/HARDENING.md`; see "Fault hardening" below.
+     If the check records a context word that vouches for it,
      three things follow. Work that word out from the check's result with the helpers in
      `lib/oca_verdict.h`, never by storing `OCA_SECURE_TRUE`. Require the word in
      `oca_authentication_missing()` in `lib/secure_boot.c`, which
@@ -575,6 +578,50 @@ neutral `OCA_OFF_*` / `OCA_LEN_*` names. `lib/oca_layout_classic.h` and
 present in one variant, or whose offset moves between them. PQC is a superset of Classic, and
 this split makes that relationship explicit. Do not treat Classic as the base with PQC as a
 sibling exception.
+
+## Fault hardening
+
+`validators/oca/HARDENING.md` is the authority on how the validator library resists fault
+injection. It holds the fault model, the criteria for where hardening applies and how much,
+the catalogue of patterns with the shared code for each, a table of the decisions that are
+hardened and by what, the layers kept beyond the minimum with the reason for each, and what
+has been read from compiled code. Read it in full before changing a decision the library
+makes while secure boot is in force. Its last section, "Procedure for Adding or Changing
+Hardening", is the procedure. What follows is how to apply it.
+
+- **Start from the decision, not from a pattern.** Name the decision and the one fault that
+  flips it toward accepting: which instruction is lost, or which word is changed. Then
+  answer the four questions in "Criteria for Applying Hardening". If the consequence is
+  "No Security Impact", or if a hardened decision covers it later, add nothing and say so
+  in the change.
+  The minimum is that no single fault flips the decision. The target is that no two do,
+  where the cost of the further layer is not prohibitive.
+- **Use a pattern from the catalogue, through its shared code.** The helpers are in
+  `lib/oca_verdict.h`, `lib/oca_secure_bool.h` and `lib/oca_compare.h`, and the confirms are
+  declared in `lib/secure_boot.h`. Do not write a local version of something a helper does.
+  If no pattern answers the fault, stop and raise it: the catalogue changes first, in its
+  own change, with the reason.
+- **One layer for one fault.** Before adding a confirmation to a decision, find what already
+  protects it in the table of decisions. Two layers that answer the same fault count once. A
+  further layer has to raise the number of faults the decision takes, and the change states
+  its cost in code size, device reads and boot time.
+- **Tests first, and both ways.** Add the C unit test that holds the outcome, and the entry
+  in `tests/test_oca_c_validator_skipped_refusals.py`: `REFUSALS` for a refusal whose return
+  may be skipped, `DECISIONS` for a branch the library decides on. Run them against the
+  library before the change, and record that they fail. That test also builds a library without
+  the new protection and requires the unit test to fail there.
+- **Read the listing before claiming anything about a fault.** The pytest models a fault in
+  the source. Compile the changed file for the reference build `HARDENING.md` names, read
+  the function, and say in the change which properties hold by construction and which hold
+  only as compiled. When no cross compiler is at hand, say that the listing was not read.
+- **Update `HARDENING.md` in the same change:** the row of the decision, the layers beyond
+  the minimum if one was added or removed, the table of compiled properties, and the cost.
+- **Do not remove or weaken a layer as a cleanup.** Each layer under "Hardening Layers
+  Beyond the Minimum" is kept for the reason given there. Removing one needs the same tests as adding
+  one, and the count of faults for the decision before and after.
+- **Report a weakness privately.** A decision that turns out to take one fault is not
+  written into `HARDENING.md` or any other shipped file. Tell the maintainers, as
+  `SECURITY.md` says.
 
 ## Documentation gates for the C library
 
@@ -750,5 +797,6 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | The signature check fails `SECURE_BOOT_STATE_CHANGED` on a part that has disabled a signature group | `oca_check_signature()` reads `get_signature_class_revoke` again before it leaves a skipped signature unverified, and the reader's two answers differ. The reader must report the same register to the posture check and to the signature check |
 | Every secure boot fails `CALLBACK_UNAVAILABLE`, or a hand-composed sequence fails `SIGNATURE_COHORT_REQUIRED` at the signature check | The device's signature posture is applied at every secure boot by `oca_check_signature_posture()`, which needs both `get_signature_cohort_enforce` and `get_signature_class_revoke` — report zeros on a part with no posture store — and `oca_check_signature()` refuses a context that check did not vouch for |
 | `tests/test_oca_c_validator_skipped_refusals.py` fails with `update REFUSALS`, `update DECISIONS` or `update the Protection` | The test edits the library's source to take out a refusal's return, to take a branch whatever the manifest and the device say, or to take out what protects against either, and that code changed, so it cannot find it. Update the entry to match the source; do not delete it. If it reports a unit test as `FAIL` instead, a word vouches for a check whose refusal did not return or whose own branch went the wrong way, or a stage passed a manifest that was not authenticated: work the word out from the check's result with `lib/oca_verdict.h`, work a decision the library makes itself out a second time from its values, and require the word in `oca_authentication_missing()` |
+| A change adds a second confirmation, a new kind of record, or a local helper for a hardened decision | `validators/oca/HARDENING.md` asks for one pattern per fault, through the shared code for that pattern. Find the decision in its table first. A layer that answers a fault another layer already answers does not raise the number of faults the decision takes, and a local helper is a second copy to keep right |
 | `oca_check_payload_at()` or `oca_check_payload()` fails `SECURE_BOOT_UNDETERMINED` or `AUTHENTICATION_INCOMPLETE` | The payload stage runs `oca_check_authentication_complete()` before it reads a payload byte, so it needs the context `oca_validate_manifest()` filled in for the same body: NULL or a fresh one is undetermined on every part, and under secure boot one whose manifest stage refused is incomplete. In a unit test of payload mechanics, pass `nonsecure_ctx()` with callbacks that report secure boot off, as `cleartext_cb()` does, or `authenticated_ctx()` with a body that names the classical class. Each returns a fresh copy, because the payload stage writes `payload_verified` in the context it is given |
 | `oca_validation_verdict()` is not `OCA_SECURE_TRUE` after a validation that returned `OCA_OK` | The verdict requires the payload stage's record in the same context. `oca_validate()` given `NULL` leaves no context to read, and a staged flow that skips `oca_check_payload_at()` for a manifest with no payload leaves no record: run the payload stage for every manifest, with a NULL payload and a length of zero when none is declared. `oca_check_payload_at()` returning `PAYLOAD_NOT_VERIFIED` means the same record was wrong where the stage tests it, before the decryption callback and at the stage's end, after a refusal that did not stop the stage or a manifest whose payload fields changed while it ran |
