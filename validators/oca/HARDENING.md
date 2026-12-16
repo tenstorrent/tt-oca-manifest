@@ -228,8 +228,8 @@ A check that passes leaves evidence in the context that it ran and passed.
 - **Shared Code:** `oca_vouching_from_results()` and
   `oca_verdict_from_result()` in `lib/oca_verdict.h`. The vouching words are
   `secure_boot_posture_met`, `secure_boot_key_authorized_classic`,
-  `secure_boot_key_authorized_pqc`, `secure_boot_authenticated` and
-  `payload_verified`.
+  `secure_boot_key_authorized_pqc`, `secure_boot_authenticated`,
+  `manifest_verified` and `payload_verified`.
 - **Limitations:** The word is only as good as the result it is worked out
   from. A callback that decides wrongly and returns `OCA_OK` gives a word that
   vouches.
@@ -339,9 +339,9 @@ to zero is a refusal. The table does not repeat that pattern in each row.
 | Whether an encrypted payload may be decrypted | Authentication Bypass | A check in the manifest stage. Result Record in the payload stage. Completeness Check. Re-Check Before an Irreversible Action |
 | Whether a payload digest matches | Authentication Bypass | Result Record. Second Computation: each digest is compared twice. Vouching Word |
 | Whether the manifest declares a payload | Authentication Bypass | Second Computation: the fields are read again. Vouching Word |
-| Whether the manifest stage passes | Authentication Bypass | Completeness Check, for the four words that vouch for a manifest |
+| Whether the manifest stage passes a manifest that one of its checks refused | Authentication Bypass, Device Policy Bypass | Result Record, for every check the stage runs, from which the stage works out both its result and its vouching word. Completeness Check, for the four words that vouch for a manifest's authentication |
 | Whether the payload stage passes | Authentication Bypass | Result Record, from which the stage works out both its result and its vouching word. Completeness Check on entry |
-| Whether the caller acts on a bundle | Authentication Bypass | Verdict, when the caller tests both the result and the verdict |
+| Whether the caller acts on a bundle | Authentication Bypass, Device Policy Bypass | Verdict, when the caller tests both the result and the verdict. It requires the vouching word of each stage |
 | Whether device state is committed: key revocation, the security version and the signature posture | Unauthorized Device-State Write | Confirmation at Use. Completeness Check, with two readings and a refusal after each |
 
 The device's signature posture is the set of signature algorithms the device
@@ -435,6 +435,7 @@ into a running binary.
 | A digest is compared by two calls. The second answer goes into the record with no branch between the call and the store | `oca_check_payload_at()` | By construction |
 | The payload stage reads its record twice at its end, and refuses after each read | `oca_check_payload_at()` | By construction for the two reads. As compiled, the second refusal is a branch and not arithmetic, because the caller tests the result at once |
 | The second computation of the posture has one branch, on the manifest variant, and loads every value again | `oca_check_signature_posture()` | As compiled. It selects a bit with a multiply, so a core without the M extension gets different code |
+| The manifest stage loads its record, ORs in the bits of each check's result and stores it, before the branch that tests that result. At its end it loads the record again for its vouching word, again for a branch to the refusal, and again for the arithmetic that gives its result | `oca_validate_manifest()` | By construction |
 | The manifest stage builds `OCA_OK` once, in a register that calls preserve, and compares each check's result with it. A result of zero, or of any value but the pattern, takes the branch to the refusal | `oca_validate_manifest()` | By construction for the comparison. As compiled for the register: if one of the two instructions that build the pattern is skipped, every later comparison refuses |
 | The verdict word of a signature is the verifier's stored result XOR-ed with one constant, which is neither the verdict pattern nor `OCA_OK`. A result of zero gives a word that is not the verified pattern | `oca_check_signature()` | By construction |
 | Where a confirm finds secure boot not in force, it stores the register it has just compared and not a constant. One skipped branch there therefore stores "in force" | `oca_secure_boot_confirm()` | As compiled. The source assigns a constant, and a compiler is free to store one |
@@ -459,14 +460,15 @@ The measured cost in this build:
 
 | Item | Code Size |
 |---|---|
-| The whole library | about 16.6 KB |
+| The whole library | about 17.1 KB |
 | Success codes that are patterns | 1,563 bytes |
 | Vouching words worked out from results | 212 bytes |
 | The completeness check | 306 bytes |
 | The payload stage's record, the verdict and the re-check before decryption | 497 bytes |
+| The manifest stage's record | 502 bytes |
 | The second computation of the posture and of the digests | 362 bytes |
 
-Those five items total about 2.9 KB, or 18% of the library. The success
+Those six items total about 3.4 KB, or 20% of the library. The success
 codes cost the most because every test of a result compares against a 32-bit
 pattern, where a test against zero is a single short instruction. The hardened
 booleans and the confirms have no separate figure, because the library has

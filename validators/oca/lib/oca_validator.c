@@ -17,6 +17,7 @@
 #include "lifecycle.h"
 #include "oca_layout.h"
 #include "oca_variant.h"
+#include "oca_verdict.h"
 #include "parser.h"
 #include "selector.h"
 #include "version_range.h"
@@ -107,6 +108,7 @@ const char *oca_result_str(oca_result_t r)
         case OCA_FAIL_AUTHENTICATION_INCOMPLETE:
                                                 return "AUTHENTICATION_INCOMPLETE";
         case OCA_FAIL_PAYLOAD_NOT_VERIFIED:     return "PAYLOAD_NOT_VERIFIED";
+        case OCA_FAIL_MANIFEST_NOT_VERIFIED:    return "MANIFEST_NOT_VERIFIED";
     }
     return "UNKNOWN";
 }
@@ -210,6 +212,7 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_skip_pqc                = OCA_SECURE_FALSE;
     ctx->secure_boot_authenticated           = OCA_SECURE_FALSE;
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
+    ctx->manifest_verified                   = OCA_SECURE_FALSE;
     ctx->payload_verified                    = OCA_SECURE_FALSE;
     ctx->manifest_digest_type                = 0u;
     ctx->manifest_digest_body                = 0;
@@ -261,12 +264,20 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * diagnoses into one, and would reject the legitimate composition where a
      * permissive manifest constrains nothing and needs no callbacks. */
 
+    /* The result of every check below is OR-ed into this record before the
+     * result is tested. Each refusal is one branch, and a fault that skips it
+     * lets the stage run on. The record still holds the refusal, and the
+     * stage works its own result and the word it leaves out from the
+     * record. */
+    oca_record_t refusals = 0u;
     oca_result_t r;
 
     /* Structural framing. Every later check assumes valid framing. */
     r = oca_check_length(body_length);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_magic(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Magic is valid and the variant is supported: resolve it and require
@@ -274,18 +285,24 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * (e.g., PQC) field. */
     oca_result_t variant_status;
     const oca_variant_t *variant = oca_variant_for_body(body, &variant_status);
+    refusals |= oca_refusal_bits(variant_status);
     if (variant == 0) return variant_status;
-    if (body_length < variant->body_size) return OCA_FAIL_TRUNCATED;
+    r = (body_length < variant->body_size) ? OCA_FAIL_TRUNCATED : OCA_OK;
+    refusals |= oca_refusal_bits(r);
+    if (r != OCA_OK) return r;
 
     /* The format requires manifest_length to be verified right after the magic
      * and the major version, before any further field is parsed. The version
      * comes first because a newer major could redefine field semantics, the
      * length among them; the trailer follows. */
     r = oca_check_format_version(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_manifest_length(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_trailer(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Integrity check , before anything utilizes the contents. manifest_hash covers
@@ -301,6 +318,7 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * The digest computed here is kept in the context for it: the verifier is
      * handed that digest, and never the manifest_hash field. */
     r = oca_check_manifest_hash(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Structural statements about the manifest's own fields, decided from the
@@ -309,13 +327,16 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * are Secure-Boot-only, ignored while secure boot is disabled, and validated
      * by oca_check_signing_description() once the determination is made. */
     r = oca_check_reserved_bits(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_signature_class_variant(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     /* Confirm the signature revocation group codes are consistent; a manifest
      * with malformed ones is suspect. Which algorithms are revoked does not
      * matter here: that can only be checked against the device's fuse values. */
     r = oca_check_signature_class_group_codes(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Secure boot determination
@@ -344,6 +365,7 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * OCA_FAIL_SIGNATURE_CLASS_CONTROL, before the determination settles —
      * the context stays unsettled, so nothing downstream can act on it. */
     r = oca_determine_secure_boot(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Cheapest gated check in the library, so it goes first among them: a
@@ -356,6 +378,7 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * byte, and the requirement that ends this stage demands the word that
      * rule reads. */
     r = oca_check_payload_encryption_precondition(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Refuse a payload whose hash, cipher, KDF or key source this build does
@@ -365,6 +388,7 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * reports that failure instead. oca_check_payload_at() checks again at the
      * point of use. */
     r = oca_check_payload_algorithms(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* The signing description, under secure boot only, keyed on the
@@ -373,6 +397,7 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * manifest read, no device or key operation, and it must precede ROOT-key
      * authorization, which presents these fields to the trust anchor. */
     r = oca_check_signing_description(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* The device's signature posture: an algorithm it has disabled, or a
@@ -381,35 +406,46 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * public-key work. Follows the signing-description check, which makes the
      * signature_type bytes meaningful. */
     r = oca_check_signature_posture(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Identity-byte checks per family. The check functions short-circuit
      * when the corresponding selector_bits mask is zero. */
     r = oca_check_identity(body, OCA_ID_CHIPLET, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_identity(body, OCA_ID_PACKAGE, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_identity(body, OCA_ID_SYSTEM, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Lifecycle (per level). */
     r = oca_check_lifecycle(body, OCA_LIFECYCLE_LEVEL_CHIPLET, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_lifecycle(body, OCA_LIFECYCLE_LEVEL_PACKAGE, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_lifecycle(body, OCA_LIFECYCLE_LEVEL_SYSTEM, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Version range (per level). */
     r = oca_check_version_range(body, OCA_VERSION_LEVEL_CHIPLET, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_version_range(body, OCA_VERSION_LEVEL_PACKAGE, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_version_range(body, OCA_VERSION_LEVEL_SYSTEM, cb);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* demotion_control reserved-bit rule. */
     r = oca_check_demotion_control(body);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 
     /* Authenticity check based on cryptographic signatures.
@@ -444,24 +480,34 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * of the condition here would be free to drift from the one with a test
      * naming it. */
     r = oca_check_root_key_authorized(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_root_key_revocation(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_security_version(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
     r = oca_check_signature(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 #if OCA_RECHECK_SECURITY_VERSION
     r = oca_check_security_version(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) return r;
 #endif
 
-    /* The stage's result is this check's result. Each refusal above is one
-     * branch, so reaching this line does not mean the manifest passed. Under
-     * secure boot this check requires every word the checks above record.
-     * Its result is returned as it is: a test of the result here would be one
-     * more branch for a fault to skip. */
-    return oca_check_authentication_complete(body, cb, vctx);
+    /* Under secure boot this check requires every word the checks above
+     * leave in the context. */
+    r = oca_check_authentication_complete(body, cb, vctx);
+    refusals |= oca_refusal_bits(r);
+    if (r != OCA_OK) return r;
+
+    /* Reaching this line does not mean the manifest passed: each refusal
+     * above is one branch. The word the stage leaves, and its result, are
+     * each worked out from the record, read again for each. */
+    vctx->manifest_verified = oca_vouching_from_results(refusals);
+    return oca_result_from_record(&refusals, OCA_FAIL_MANIFEST_NOT_VERIFIED);
 }
 
 oca_result_t oca_validate(const uint8_t *body,

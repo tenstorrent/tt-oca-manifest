@@ -13,6 +13,12 @@ stage by requiring every vouching word, so the stage still refuses. The check
 that requires them, and the commit, each refuse twice, so neither rests on one
 return of its own.
 
+The manifest stage does the same for the checks that leave no word of their
+own: the framing, the manifest hash, the hardware identity, the lifecycle, the
+version range, key revocation and anti-rollback. It records each result before
+it tests it, and works its own result and the word it leaves out from that
+record. The verdict requires that word.
+
 The payload stage records each result it tests, and works its own result and
 the word it writes out from that record. A payload check whose refusal does
 not return still leaves the stage refusing, and the word clear. So does a
@@ -81,6 +87,10 @@ AUTHORIZATION_HELD_BY = "test_a_key_the_anchor_refuses_is_never_recorded_as_auth
 POSTURE_HELD_BY = "test_a_posture_the_device_refuses_is_never_recorded_as_met"
 MANIFEST_STAGE_HELD_BY = (
     "test_a_manifest_that_is_not_authenticated_never_passes_the_manifest_stage")
+MANIFEST_CHECKS_HELD_BY = (
+    "test_a_manifest_one_check_refuses_never_passes_the_manifest_stage")
+MANIFEST_VERDICT_HELD_BY = (
+    "test_a_bundle_whose_manifest_stage_refused_has_no_true_verdict")
 PAYLOAD_STAGE_HELD_BY = (
     "test_a_payload_is_never_reported_for_a_manifest_that_is_not_authenticated")
 COMPLETE_HELD_BY = "test_a_complete_authentication_needs_every_word_that_vouches"
@@ -123,8 +133,48 @@ POSTURE_FROM_RESULTS = Protection(
 # Each stage requires a complete authentication, where a library without the
 # protection passes whatever reached that line.
 MANIFEST_STAGE_GATE = Protection(
-    "oca_validator.c", "return oca_check_authentication_complete(body, cb, vctx);",
-    "return OCA_OK;")
+    "oca_validator.c", "r = oca_check_authentication_complete(body, cb, vctx);",
+    "r = OCA_OK;")
+
+# The manifest stage works the word it leaves, and its result, out from its
+# record of the checks. A library without the protection stores the pattern
+# and passes whatever reached the stage's last line.
+MANIFEST_WORD_FROM_RECORD = Protection(
+    "oca_validator.c", "vctx->manifest_verified = oca_vouching_from_results(refusals);",
+    "vctx->manifest_verified = OCA_SECURE_TRUE;")
+MANIFEST_RESULT_FROM_RECORD = Protection(
+    "oca_validator.c",
+    "return oca_result_from_record(&refusals, OCA_FAIL_MANIFEST_NOT_VERIFIED);",
+    "return ((void)refusals, OCA_OK);")
+MANIFEST_RECORD = (MANIFEST_WORD_FROM_RECORD, MANIFEST_RESULT_FROM_RECORD)
+
+# The stage checks anti-rollback a second time after the signature, where a
+# library without the protection checks it once.
+SECOND_ANTI_ROLLBACK_CHECK = Protection(
+    "oca_validator.c", "#if OCA_RECHECK_SECURITY_VERSION", "#if 0")
+
+# The stage refuses a body that is too short twice: against the least length
+# of any variant, and then against the length of its own variant. For an
+# OCA-Classic body the two refuse the same lengths, so a library without one
+# of them still has the other.
+LEAST_BODY_LENGTH_CHECK = Protection(
+    "oca_validator.c", "r = oca_check_length(body_length);", "r = OCA_OK;")
+VARIANT_BODY_LENGTH_CHECK = Protection(
+    "oca_validator.c",
+    "r = (body_length < variant->body_size) ? OCA_FAIL_TRUNCATED : OCA_OK;", "r = OCA_OK;")
+
+# The verdict requires the manifest stage's word, where a library without the
+# protection takes the authentication words and the payload stage's alone.
+VERDICT_REQUIRES_THE_MANIFEST_WORD = Protection(
+    "secure_boot.c", "    missing |= record->manifest_verified ^ OCA_SECURE_TRUE;\n", "")
+
+# The whole-bundle validation stops at a manifest stage that refused, where a
+# library without the protection goes on to the payload stage.
+WHOLE_BUNDLE_STOPS_AT_THE_MANIFEST_STAGE = Protection(
+    "oca_validator.c",
+    "    oca_result_t r = oca_validate_manifest(body, body_length, cb, vctx);\n"
+    "    if (r != OCA_OK) return r;\n",
+    "    (void)oca_validate_manifest(body, body_length, cb, vctx);\n")
 PAYLOAD_STAGE_GATE = Protection(
     "payload.c", "status = oca_check_authentication_complete(body, cb, ctx);",
     "status = OCA_OK;")
@@ -234,6 +284,41 @@ class Refusal:
     also_lost: tuple[Protection, ...] = ()
 
 
+def manifest_check(name: str, after: str,
+                   protections: tuple[Protection, ...]) -> Refusal:
+    """The refusal of one check the manifest stage composes, which the
+    stage's record must hold when its return is gone."""
+    return Refusal(f"{name}, in the manifest stage", "oca_validator.c", after,
+                   MANIFEST_CHECKS_HELD_BY, protections,
+                   refusal=RETURNS_ON_ONE_LINE, reach=100, in_its_place="(void)0;")
+
+
+# The checks of the manifest stage that leave no word of their own, and that
+# one bundle can make refuse alone. Each is named by the call that runs it.
+MANIFEST_CHECKS = [
+    manifest_check(name, f"r = {call};", MANIFEST_RECORD) for name, call in [
+        ("format version", "oca_check_format_version(body)"),
+        ("manifest length", "oca_check_manifest_length(body)"),
+        ("trailer", "oca_check_trailer(body)"),
+        ("manifest hash", "oca_check_manifest_hash(body, cb, vctx)"),
+        ("group codes", "oca_check_signature_class_group_codes(body)"),
+        ("payload algorithms", "oca_check_payload_algorithms(body)"),
+        ("chiplet identity", "oca_check_identity(body, OCA_ID_CHIPLET, cb)"),
+        ("package identity", "oca_check_identity(body, OCA_ID_PACKAGE, cb)"),
+        ("system identity", "oca_check_identity(body, OCA_ID_SYSTEM, cb)"),
+        ("chiplet lifecycle", "oca_check_lifecycle(body, OCA_LIFECYCLE_LEVEL_CHIPLET, cb)"),
+        ("package lifecycle", "oca_check_lifecycle(body, OCA_LIFECYCLE_LEVEL_PACKAGE, cb)"),
+        ("system lifecycle", "oca_check_lifecycle(body, OCA_LIFECYCLE_LEVEL_SYSTEM, cb)"),
+        ("chiplet version range",
+         "oca_check_version_range(body, OCA_VERSION_LEVEL_CHIPLET, cb)"),
+        ("package version range",
+         "oca_check_version_range(body, OCA_VERSION_LEVEL_PACKAGE, cb)"),
+        ("system version range",
+         "oca_check_version_range(body, OCA_VERSION_LEVEL_SYSTEM, cb)"),
+        ("ROOT key revocation", "oca_check_root_key_revocation(body, cb, vctx)"),
+    ]
+]
+
 REFUSALS = [
     Refusal("classical signature", "crypto_dispatch.c",
             "verify_signature_by_class(body, v, cb, ctx, OCA_KEY_ALGO_CLASSIC);",
@@ -266,12 +351,34 @@ REFUSALS = [
             POSTURE_HELD_BY, (POSTURE_FROM_RESULTS,)),
     Refusal("encryption rule, in the manifest stage", "oca_validator.c",
             "r = oca_check_payload_encryption_precondition(body, cb, vctx);",
-            WITHOUT_SECURE_BOOT_HELD_BY, (PAYLOAD_STAGE_ENCRYPTION_RULE,),
-            refusal=RETURNS_ON_ONE_LINE, reach=60, in_its_place="(void)0;"),
+            WITHOUT_SECURE_BOOT_HELD_BY,
+            (PAYLOAD_STAGE_ENCRYPTION_RULE, MANIFEST_RESULT_FROM_RECORD),
+            refusal=RETURNS_ON_ONE_LINE, reach=100, in_its_place="(void)0;"),
     Refusal("signature check, in the manifest stage", "oca_validator.c",
             "r = oca_check_signature(body, cb, vctx);",
-            MANIFEST_STAGE_HELD_BY, (MANIFEST_STAGE_GATE,),
-            refusal=RETURNS_ON_ONE_LINE, reach=60, in_its_place="(void)0;"),
+            MANIFEST_STAGE_HELD_BY, (MANIFEST_STAGE_GATE,) + MANIFEST_RECORD,
+            refusal=RETURNS_ON_ONE_LINE, reach=100, in_its_place="(void)0;"),
+    manifest_check("least body length", "r = oca_check_length(body_length);",
+                   MANIFEST_RECORD + (VARIANT_BODY_LENGTH_CHECK,)),
+    manifest_check("body length of the variant",
+                   "r = (body_length < variant->body_size) ? OCA_FAIL_TRUNCATED : OCA_OK;",
+                   MANIFEST_RECORD + (LEAST_BODY_LENGTH_CHECK,)),
+    *MANIFEST_CHECKS,
+    manifest_check("anti-rollback, before the signature",
+                   "r = oca_check_root_key_revocation(body, cb, vctx);\n"
+                   "    refusals |= oca_refusal_bits(r);\n"
+                   "    if (r != OCA_OK) return r;\n"
+                   "    r = oca_check_security_version(body, cb, vctx);",
+                   MANIFEST_RECORD + (SECOND_ANTI_ROLLBACK_CHECK,)),
+    manifest_check("anti-rollback, after the signature",
+                   "#if OCA_RECHECK_SECURITY_VERSION\n"
+                   "    r = oca_check_security_version(body, cb, vctx);",
+                   MANIFEST_RECORD),
+    Refusal("ROOT key revocation, and the whole-bundle validation's stop at the manifest stage",
+            "oca_validator.c", "r = oca_check_root_key_revocation(body, cb, vctx);",
+            MANIFEST_VERDICT_HELD_BY, (VERDICT_REQUIRES_THE_MANIFEST_WORD,),
+            refusal=RETURNS_ON_ONE_LINE, reach=100, in_its_place="(void)0;",
+            also_lost=(WHOLE_BUNDLE_STOPS_AT_THE_MANIFEST_STAGE,)),
     Refusal("manifest stage, in the whole-bundle validation", "oca_validator.c",
             "oca_result_t r = oca_validate_manifest(body, body_length, cb, vctx);",
             PAYLOAD_STAGE_HELD_BY, (PAYLOAD_STAGE_GATE,),

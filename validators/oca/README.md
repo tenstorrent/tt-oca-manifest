@@ -227,6 +227,17 @@ Neither stage may then pass the manifest:
 payload stage, and requires every one of those words. Its own two refusals,
 and the commit's two, are taken out one at a time as well.
 
+So are the refusals of the manifest stage's other checks, one at a time: both
+tests of the body's length, the format version, the manifest length, the
+trailer, the manifest hash, the group codes, the payload's algorithms, the
+three identities, the three lifecycle levels, the three version ranges, ROOT
+key revocation and both anti-rollback checks. The stage records each result
+before it tests it, and works its own result and the `manifest_verified` word
+out from that record, so the stage must still refuse and the word must not
+hold `OCA_SECURE_TRUE`. One more case also takes out the whole-bundle
+validation's stop at a manifest stage that refused: the verdict must still not
+be `OCA_SECURE_TRUE`, because it requires that word.
+
 So are six refusals of the payload stage: its encryption rule, its check for a
 complete authentication, the payload hash, the hash chain, an entry hash, and
 the stage's own test of those checks. The stage must still refuse, and the

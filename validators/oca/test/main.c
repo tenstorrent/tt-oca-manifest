@@ -121,6 +121,9 @@ static const char *reason_for(oca_result_t r)
         case OCA_FAIL_PAYLOAD_NOT_VERIFIED:
             return "the payload stage reached its end without a record that "
                    "every payload check passed";
+        case OCA_FAIL_MANIFEST_NOT_VERIFIED:
+            return "the manifest stage reached its end without a record that "
+                   "every manifest check passed";
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:
             return "manifest names an algorithm or encoding this build's "
                    "configuration does not enable";

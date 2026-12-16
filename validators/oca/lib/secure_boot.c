@@ -448,6 +448,7 @@ oca_secure_bool_t oca_validation_verdict(const oca_validation_context_t *ctx)
      * here and not taken from an earlier reading. */
     const volatile oca_validation_context_t *record = ctx;
     uint32_t missing = record->secure_boot_determined ^ OCA_SECURE_TRUE;
+    missing |= record->manifest_verified ^ OCA_SECURE_TRUE;
     missing |= record->payload_verified ^ OCA_SECURE_TRUE;
 #if OCA_CFG_SECURE_BOOT_DISABLED
     /* This build authenticates nothing, so secure boot must not be in force. */

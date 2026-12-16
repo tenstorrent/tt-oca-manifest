@@ -254,7 +254,7 @@ The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
 decryption. Measured for rv32imc at `-Os`, that is about 6.6 KB of the default
-build's 16.6 KB. The entry points of those checks remain, so code that composes
+build's 17.1 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
 in force it has nothing to do and returns `OCA_OK`; while it is in force, it
@@ -781,16 +781,19 @@ if (oca_validation_verdict(&vctx) != OCA_SECURE_TRUE)
 ```
 
 The verdict is `OCA_SECURE_TRUE` only when the context records a secure-boot
-determination, a payload step that passed, and, unless the determination is an
-exact "not in force", every word a complete authentication requires. It reads
-the context and nothing else, and calls no callback.
+determination, a manifest step that passed, a payload step that passed, and,
+unless the determination is an exact "not in force", every word a complete
+authentication requires. It reads the context and nothing else, and calls no
+callback.
 
-The payload step does not store a "passed" value on its way out. It ORs the
-result of each digest comparison, and of each check it composes, into a record
-before it tests that result. At the end it works both `payload_verified` and
-its own `OCA_OK` out from the record. A check whose refusal did not stop the
-step therefore still leaves the step refusing, with
-`OCA_FAIL_PAYLOAD_NOT_VERIFIED`, and the word clear.
+Neither step stores a "passed" value on its way out. Each ORs the result of
+every check it runs into a record before it tests that result, and the payload
+step does the same for each digest comparison. At its end each step works its
+word in the context and its own `OCA_OK` out from the record. The manifest
+step's word is `manifest_verified`, and the payload step's is
+`payload_verified`. A check whose refusal did not stop a step therefore still
+leaves that step refusing, with `OCA_FAIL_MANIFEST_NOT_VERIFIED` or
+`OCA_FAIL_PAYLOAD_NOT_VERIFIED`, and its word clear.
 
 For an encrypted payload the step also tests the record just before it calls
 `decrypt_payload`, and refuses with the same code. Your callback is therefore
@@ -815,18 +818,16 @@ What follows for your code:
 - **The payload step writes to the context.** `oca_check_payload_at()` and
   `oca_check_payload()` take it as a writable pointer, and clear
   `payload_verified` on entry.
-- **What it does not cover.** The verdict speaks only for the checks that
-  leave a record in the context: the determination, the words a complete
-  authentication requires, and the payload step. The manifest step's other
-  checks report through their result alone. Those are its checks of the
-  manifest's framing, hash and field values and of the signing description,
-  and its checks against the device: hardware identity, lifecycle, version
-  range, ROOT key revocation and the security version. If a fault carries the
-  manifest step past one of those refusals, the verdict does not see it. A
-  digest callback that returns the wrong digest is recorded as a pass, and so
-  are two wrong comparisons of the same digest. For the checks it covers, the
-  verdict costs an attacker a second fault. It does not make any one check
-  immune.
+- **Run the manifest step through `oca_validate_manifest()`.** Only that
+  function, and `oca_validate()`, leave `manifest_verified`. A sequence of
+  checks that you compose by hand can still be followed by the payload step
+  and the commit, and it has no verdict to test.
+- **What it does not cover.** The verdict speaks for the results the two steps
+  recorded. A check that gives the wrong answer is recorded as a pass: a
+  digest callback that returns the wrong digest, two wrong comparisons of the
+  same digest, or a comparison inside a manifest check that a fault cuts
+  short. The verdict costs an attacker a second fault. It does not make any
+  one check immune.
 
 ### Encryption requires confirmed secure boot
 
@@ -1641,11 +1642,14 @@ Changes an existing integration should check. Most show only at run time.
   `oca_check_payload()` take `oca_validation_context_t *`, no longer a pointer
   to `const`. They record their outcome in its `payload_verified` word. Code
   that held the context through a pointer to `const` passes a writable one.
-- **A verdict to test, and one more result code.** After the payload step, a
+- **A verdict to test, and two more result codes.** After the payload step, a
   boot path tests `oca_validation_verdict()` as well as the result; see
   [Test the verdict as well as the result](#test-the-verdict-as-well-as-the-result).
-  The payload step can return `OCA_FAIL_PAYLOAD_NOT_VERIFIED`, which a `switch`
-  over `oca_result_t` with no `default` needs a case for.
+  The manifest step can return `OCA_FAIL_MANIFEST_NOT_VERIFIED` and the payload
+  step `OCA_FAIL_PAYLOAD_NOT_VERIFIED`, which a `switch` over `oca_result_t`
+  with no `default` needs cases for. The validation context holds one more
+  word for each step, so code that sizes or copies the structure by hand
+  must be rebuilt.
 - **A last check, and its result code.** `oca_check_authentication_complete()`
   ends `oca_validate_manifest()`; a hand-composed sequence calls it after
   `oca_check_signature()`. It returns `OCA_FAIL_AUTHENTICATION_INCOMPLETE`,

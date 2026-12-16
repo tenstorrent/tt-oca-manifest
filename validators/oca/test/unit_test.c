@@ -347,7 +347,8 @@ static const oca_validation_context_t g_authenticated = {
     .secure_boot_skip_classic            = OCA_SECURE_FALSE,
     .secure_boot_skip_pqc                = OCA_SECURE_FALSE,
     .secure_boot_authenticated           = OCA_SECURE_TRUE,
-    .secure_boot_device_disabled         = OCA_SECURE_FALSE
+    .secure_boot_device_disabled         = OCA_SECURE_FALSE,
+    .manifest_verified                   = OCA_SECURE_TRUE   /* the manifest stage passed */
 };
 
 /* A context recording a completed determination that came back IN FORCE, with
@@ -408,7 +409,8 @@ static const oca_validation_context_t g_determined_nonsecure = {
     .secure_boot_key_authorized_classic  = OCA_SECURE_FALSE,
     .secure_boot_key_authorized_pqc      = OCA_SECURE_FALSE,
     .secure_boot_authenticated           = OCA_SECURE_FALSE,
-    .secure_boot_device_disabled         = OCA_SECURE_FALSE
+    .secure_boot_device_disabled         = OCA_SECURE_FALSE,
+    .manifest_verified                   = OCA_SECURE_TRUE   /* the manifest stage passed */
 };
 
 /* The payload stage writes its word in the context it is given. Each call
@@ -5370,6 +5372,8 @@ TEST(test_context_init_leaves_nothing_established)
     ASSERT_TRUE(ctx.secure_boot_key_authorized_pqc != OCA_SECURE_TRUE);
     ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
     ASSERT_TRUE(ctx.secure_boot_device_disabled != OCA_SECURE_TRUE);
+    ASSERT_TRUE(ctx.manifest_verified == OCA_SECURE_FALSE);
+    ASSERT_TRUE(ctx.payload_verified == OCA_SECURE_FALSE);
 
     /* A plain zeroing must mean the same thing, so a caller that memsets its own
      * struct is not accidentally trusted. */
@@ -11551,6 +11555,241 @@ TEST(test_a_payload_is_never_reported_for_a_manifest_that_is_not_authenticated)
 }
 
 /* ------------------------------------------------------------------ */
+/* The manifest stage passes only a manifest every check passed       */
+/* ------------------------------------------------------------------ */
+
+/* One check of the manifest stage, made to refuse a bundle that every other
+ * check passes. */
+typedef enum {
+    REFUSES_TRUNCATION,
+    REFUSES_FORMAT_VERSION,
+    REFUSES_MANIFEST_LENGTH,
+    REFUSES_TRAILER,
+    REFUSES_MANIFEST_HASH,
+    REFUSES_GROUP_CODES,
+    REFUSES_PAYLOAD_ALGORITHMS,
+    REFUSES_CHIPLET_ID,
+    REFUSES_PACKAGE_ID,
+    REFUSES_SYSTEM_ID,
+    REFUSES_CHIPLET_LIFECYCLE,
+    REFUSES_PACKAGE_LIFECYCLE,
+    REFUSES_SYSTEM_LIFECYCLE,
+    REFUSES_CHIPLET_VERSION,
+    REFUSES_PACKAGE_VERSION,
+    REFUSES_SYSTEM_VERSION,
+    REFUSES_KEY_REVOCATION,
+    REFUSES_SECURITY_VERSION,
+    REFUSES_SECURITY_VERSION_AGAIN,
+    REFUSING_CHECK_COUNT
+} refusing_check_t;
+
+/* The result each of those checks gives. */
+static const oca_result_t g_refusal_of[REFUSING_CHECK_COUNT] = {
+    [REFUSES_TRUNCATION]             = OCA_FAIL_TRUNCATED,
+    [REFUSES_FORMAT_VERSION]         = OCA_FAIL_FORMAT_VERSION_MISMATCH,
+    [REFUSES_MANIFEST_LENGTH]        = OCA_FAIL_MANIFEST_LENGTH,
+    [REFUSES_TRAILER]                = OCA_FAIL_TRAILER,
+    [REFUSES_MANIFEST_HASH]          = OCA_FAIL_MANIFEST_HASH,
+    [REFUSES_GROUP_CODES]            = OCA_FAIL_GROUP_CODE,
+    [REFUSES_PAYLOAD_ALGORITHMS]     = OCA_FAIL_ALGORITHM_RESERVED,
+    [REFUSES_CHIPLET_ID]             = OCA_FAIL_CHIPLET_ID,
+    [REFUSES_PACKAGE_ID]             = OCA_FAIL_PACKAGE_ID,
+    [REFUSES_SYSTEM_ID]              = OCA_FAIL_SYSTEM_ID,
+    [REFUSES_CHIPLET_LIFECYCLE]      = OCA_FAIL_LIFECYCLE,
+    [REFUSES_PACKAGE_LIFECYCLE]      = OCA_FAIL_LIFECYCLE,
+    [REFUSES_SYSTEM_LIFECYCLE]       = OCA_FAIL_LIFECYCLE,
+    [REFUSES_CHIPLET_VERSION]        = OCA_FAIL_VERSION_RANGE,
+    [REFUSES_PACKAGE_VERSION]        = OCA_FAIL_VERSION_RANGE,
+    [REFUSES_SYSTEM_VERSION]         = OCA_FAIL_VERSION_RANGE,
+    [REFUSES_KEY_REVOCATION]         = OCA_FAIL_ROOT_KEY_REVOKED,
+    [REFUSES_SECURITY_VERSION]       = OCA_FAIL_SECURITY_VERSION,
+    [REFUSES_SECURITY_VERSION_AGAIN] = OCA_FAIL_SECURITY_VERSION,
+};
+
+/* Reports no security version flag the first time it is asked, and the
+ * fixture's flags every time after: a device whose state moved between the
+ * stage's two anti-rollback checks. */
+static unsigned g_secver_reads;
+static oca_result_t secver_reader_that_changes(uint8_t out[16])
+{
+    if (g_secver_reads++ == 0u) {
+        memset(out, 0, 16);
+        return OCA_OK;
+    }
+    return dev_get_secver(out);
+}
+
+/* Build the bundle that every check passes, with its callbacks, and then make
+ * one check refuse it. Returns the body length to give the stage. */
+static size_t bundle_one_check_refuses(refusing_check_t which, uint8_t *buf,
+                                       oca_callbacks_t *cb)
+{
+    size_t body_length = OCA_CLASSIC_BODY_SIZE;
+    build_secure_cleartext_bundle(buf);
+    secure_cleartext_cb(cb);
+    /* The device holds an identity of all zeros, the first lifecycle state
+     * and version 1.0. */
+    g_fx.identity_present  = true;
+    g_fx.lifecycle_present = true;
+    g_fx.version_present   = true;
+    g_fx.lifecycle_token   = OCA_LIFECYCLE_TEST_DEV;
+    g_fx.version_major     = 1;
+    g_fx.version_minor     = 0;
+    cb->get_identity_bytes  = fixed_identity_cb;
+    cb->get_lifecycle_state = fixed_lifecycle_cb;
+    cb->get_version         = fixed_version_cb;
+    g_secver_reads = 0u;
+
+    switch (which) {
+        case REFUSES_TRUNCATION:
+            body_length = OCA_CLASSIC_BODY_SIZE - 1u;
+            break;
+        case REFUSES_FORMAT_VERSION:
+            buf[OCA_OFF_MANIFEST_VERSION_MAJOR] = (uint8_t)(OCA_LIB_MANIFEST_MAJOR + 1u);
+            break;
+        case REFUSES_MANIFEST_LENGTH:
+            buf[OCA_OFF_MANIFEST_LENGTH] = 0x01u;
+            break;
+        case REFUSES_TRAILER:
+            buf[OCA_CLASSIC_OFF_TRAILER] ^= 0xFFu;
+            break;
+        case REFUSES_MANIFEST_HASH:
+            buf[OCA_CLASSIC_OFF_MANIFEST_HASH] = 0x01u;
+            break;
+        case REFUSES_GROUP_CODES:
+            /* A fragment of the classical group code. */
+            buf[OCA_OFF_SIGNATURE_CLASS_REVOKE + OCA_CLASS_REVOKE_OFF_CLASSIC_GROUP_CODE] = 0x01u;
+            break;
+        case REFUSES_PAYLOAD_ALGORITHMS:
+            buf[OCA_OFF_PAYLOAD_HASH_TYPE] = 0x7Fu;
+            break;
+        case REFUSES_CHIPLET_ID:
+            set_selector_bit(buf, 0);
+            buf[OCA_OFF_CHIPLET_ID] = 0xDEu;
+            break;
+        case REFUSES_PACKAGE_ID:
+            set_selector_bit(buf, 32);
+            buf[OCA_OFF_PACKAGE_ID] = 0xDEu;
+            break;
+        case REFUSES_SYSTEM_ID:
+            set_selector_bit(buf, 64);
+            buf[OCA_OFF_SYSTEM_ID] = 0xDEu;
+            break;
+        case REFUSES_CHIPLET_LIFECYCLE:
+            set_selector_bit(buf, OCA_SELECTOR_BIT_LIFECYCLE_CHIPLET);
+            set_lifecycle_states(buf, OCA_LIFECYCLE_LEVEL_CHIPLET, 0x02u);
+            break;
+        case REFUSES_PACKAGE_LIFECYCLE:
+            set_selector_bit(buf, OCA_SELECTOR_BIT_LIFECYCLE_PACKAGE);
+            set_lifecycle_states(buf, OCA_LIFECYCLE_LEVEL_PACKAGE, 0x02u);
+            break;
+        case REFUSES_SYSTEM_LIFECYCLE:
+            set_selector_bit(buf, OCA_SELECTOR_BIT_LIFECYCLE_SYSTEM);
+            set_lifecycle_states(buf, OCA_LIFECYCLE_LEVEL_SYSTEM, 0x02u);
+            break;
+        case REFUSES_CHIPLET_VERSION:
+            set_selector_bit(buf, OCA_SELECTOR_BIT_VERSION_CHIPLET_MIN);
+            set_version_range(buf, OCA_VERSION_LEVEL_CHIPLET, 2, 0, 0, 0);
+            break;
+        case REFUSES_PACKAGE_VERSION:
+            set_selector_bit(buf, OCA_SELECTOR_BIT_VERSION_PACKAGE_MIN);
+            set_version_range(buf, OCA_VERSION_LEVEL_PACKAGE, 2, 0, 0, 0);
+            break;
+        case REFUSES_SYSTEM_VERSION:
+            set_selector_bit(buf, OCA_SELECTOR_BIT_VERSION_SYSTEM_MIN);
+            set_version_range(buf, OCA_VERSION_LEVEL_SYSTEM, 2, 0, 0, 0);
+            break;
+        case REFUSES_KEY_REVOCATION:
+            g_fx.revoke[0] = 0x01u;     /* the slot the manifest selects */
+            break;
+        case REFUSES_SECURITY_VERSION:
+            g_fx.secver[0] = 0x01u;     /* a flag the manifest does not carry */
+            break;
+        case REFUSES_SECURITY_VERSION_AGAIN:
+            g_fx.secver[0] = 0x01u;
+            cb->get_security_version = secver_reader_that_changes;
+            break;
+        case REFUSING_CHECK_COUNT:
+            break;
+    }
+    return body_length;
+}
+
+/* Whether the manifest stage runs the case's check in this build. The second
+ * anti-rollback check is a build setting. */
+static bool stage_runs(refusing_check_t which)
+{
+    return which != REFUSES_SECURITY_VERSION_AGAIN || OCA_RECHECK_SECURITY_VERSION != 0;
+}
+
+/* Each case refuses with its own check's result, so each case exercises the
+ * check it is named for. */
+TEST(test_each_manifest_check_refuses_the_bundle_made_for_it)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+    for (unsigned i = 0u; i < REFUSING_CHECK_COUNT; ++i) {
+        if (!stage_runs((refusing_check_t)i)) {
+            continue;
+        }
+        const size_t length = bundle_one_check_refuses((refusing_check_t)i, buf, &cb);
+        ASSERT_EQ_INT(oca_validate_manifest(buf, length, &cb, &ctx), g_refusal_of[i]);
+    }
+}
+
+/* The manifest stage records each check's result, and works its own result
+ * and the word it leaves out from that record. A check that refuses therefore
+ * leaves the stage refusing, and the word clear.
+ * tests/test_oca_c_validator_skipped_refusals.py runs this against a library
+ * in which one check's refusal does not stop the stage. */
+TEST(test_a_manifest_one_check_refuses_never_passes_the_manifest_stage)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+
+    /* The bundle as it is built passes, and the stage says so in the context. */
+    build_secure_cleartext_bundle(buf);
+    secure_cleartext_cb(&cb);
+    ASSERT_EQ_INT(oca_validate_manifest(buf, OCA_CLASSIC_BODY_SIZE, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(ctx.manifest_verified == OCA_SECURE_TRUE);
+
+    for (unsigned i = 0u; i < REFUSING_CHECK_COUNT; ++i) {
+        if (!stage_runs((refusing_check_t)i)) {
+            continue;
+        }
+        const size_t length = bundle_one_check_refuses((refusing_check_t)i, buf, &cb);
+        ctx.manifest_verified = OCA_SECURE_TRUE;
+        ASSERT_TRUE(oca_validate_manifest(buf, length, &cb, &ctx) != OCA_OK);
+        ASSERT_TRUE(ctx.manifest_verified != OCA_SECURE_TRUE);
+    }
+}
+
+/* The verdict requires the manifest stage's word. A caller that carried on
+ * past the stage's refusal, with a manifest whose authentication is complete,
+ * still has no true verdict.
+ * tests/test_oca_c_validator_skipped_refusals.py runs this against a library
+ * in which the revocation check does not stop the manifest stage and the
+ * whole-bundle validation does not stop at a manifest stage that refused. */
+TEST(test_a_bundle_whose_manifest_stage_refused_has_no_true_verdict)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+
+    build_secure_cleartext_bundle(buf);
+    secure_cleartext_cb(&cb);
+    ASSERT_EQ_INT(oca_validate(buf, sizeof buf, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(ctx.manifest_verified == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+
+    (void)bundle_one_check_refuses(REFUSES_KEY_REVOCATION, buf, &cb);
+    (void)oca_validate(buf, sizeof buf, &cb, &ctx, NULL);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+}
+
+/* ------------------------------------------------------------------ */
 /* The success codes are patterns                                     */
 /* ------------------------------------------------------------------ */
 
@@ -12315,11 +12554,23 @@ TEST(test_a_payload_is_never_recorded_as_verified_for_an_unauthenticated_manifes
         ASSERT_TRUE(refused_everywhere(payload_outcome(buf, sizeof buf, &cb, incomplete[i])));
     }
 
-    /* The same bundle and callbacks, with the signature verified. */
+    /* The same bundle and callbacks, after a manifest stage that passed. */
     secure_cleartext_cb(&cb);
-    oca_validation_context_t verified = verified_for(buf, &cb);
+    oca_validation_context_t verified;
+    ASSERT_EQ_INT(oca_validate_manifest(buf, OCA_CLASSIC_BODY_SIZE, &cb, &verified), OCA_OK);
     ASSERT_TRUE(passed_everywhere(payload_outcome(buf, sizeof buf, &cb, &verified),
                                   buf + OCA_CLASSIC_BODY_SIZE));
+
+    /* The same checks composed by hand, with the signature verified. The
+     * payload stage passes, and there is no verdict: only the manifest stage
+     * leaves the word the verdict requires. */
+    secure_cleartext_cb(&cb);
+    oca_validation_context_t by_hand = verified_for(buf, &cb);
+    const payload_outcome_t outcome = payload_outcome(buf, sizeof buf, &cb, &by_hand);
+    ASSERT_EQ_INT(outcome.result, OCA_OK);
+    ASSERT_TRUE(outcome.word == OCA_SECURE_TRUE);
+    ASSERT_TRUE(outcome.reported == buf + OCA_CLASSIC_BODY_SIZE);
+    ASSERT_TRUE(outcome.verdict != OCA_SECURE_TRUE);
 }
 
 /* A manifest that declares a payload passes the stage only after the payload
@@ -12498,6 +12749,11 @@ TEST(test_the_verdict_without_secure_boot_needs_the_determination_and_the_payloa
         ctx.payload_verified = OCA_SECURE_TRUE;
         ctx.secure_boot_determined = NOT_VOUCHING[i];
         ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+        ctx = g_determined_nonsecure;
+        ctx.payload_verified = OCA_SECURE_TRUE;
+        ctx.manifest_verified = NOT_VOUCHING[i];
+        ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
     }
 
     /* A determination that is not an exact "not in force" calls for the
@@ -12538,6 +12794,11 @@ TEST(test_the_verdict_under_secure_boot_needs_every_word)
     for (unsigned i = 0u; i < NOT_VOUCHING_COUNT; ++i) {
         ctx = g_authenticated;
         ctx.payload_verified = NOT_VOUCHING[i];
+        ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+        ctx = g_authenticated;
+        ctx.payload_verified = OCA_SECURE_TRUE;
+        ctx.manifest_verified = NOT_VOUCHING[i];
         ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
     }
 
@@ -13276,6 +13537,11 @@ int main(int argc, char **argv)
                 test_a_manifest_that_is_not_authenticated_never_passes_the_manifest_stage);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_a_payload_is_never_reported_for_a_manifest_that_is_not_authenticated);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA, test_each_manifest_check_refuses_the_bundle_made_for_it);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
+                test_a_manifest_one_check_refuses_never_passes_the_manifest_stage);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
+                test_a_bundle_whose_manifest_stage_refused_has_no_true_verdict);
     RUN_TEST(test_the_success_codes_are_far_from_every_other_pattern);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA, test_a_zero_result_from_a_callback_is_never_a_pass);
     RUN_TEST_IF(CFG_CLASSIC, test_a_zero_result_from_a_hardware_reader_is_never_a_pass);

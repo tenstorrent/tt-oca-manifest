@@ -464,7 +464,19 @@ enum oca_result {
      *  failed has already reported its own code. It is reported when a
      *  check's refusal did not stop the stage, or when the manifest's payload
      *  fields changed while the stage ran. Treat it as any other refusal. */
-    OCA_FAIL_PAYLOAD_NOT_VERIFIED       = 44
+    OCA_FAIL_PAYLOAD_NOT_VERIFIED       = 44,
+    /** The manifest stage's record does not show that every manifest check
+     *  passed.
+     *
+     *  The stage records the result of each check as it runs, and works its
+     *  OCA_OK out from the record at the end. Reaching the last line is not
+     *  enough.
+     *
+     *  A validation that runs to completion never produces it: the check that
+     *  failed has already reported its own code. It is reported when a
+     *  check's refusal did not stop the stage. Treat it as any other
+     *  refusal. */
+    OCA_FAIL_MANIFEST_NOT_VERIFIED      = 45
 };
 
 /**
@@ -772,6 +784,21 @@ typedef struct oca_validation_context {
      *  provisioned as non-secure is being asked to run a manifest built for
      *  secure parts, and the manifest wins. */
     oca_secure_bool_t secure_boot_device_disabled;
+    /** The manifest stage ran for this manifest, and every one of its checks
+     *  passed.
+     *
+     *  Written by oca_validate_manifest(), and so by oca_validate(). It is not
+     *  a stored OCA_SECURE_TRUE. The stage records the result of each check
+     *  before it tests that result, and works this word out from the record
+     *  at its end. A check whose refusal did not stop the stage therefore
+     *  leaves a word that is not OCA_SECURE_TRUE. The stage clears the word
+     *  on entry, with the rest of the context.
+     *
+     *  oca_validation_verdict() requires it. The payload stage and the commit
+     *  do not, so a sequence of checks composed by hand can still be followed
+     *  by either. Such a sequence leaves this word clear, and has no verdict
+     *  to test. */
+    oca_secure_bool_t manifest_verified;
     /** The payload stage ran for this manifest and passed. Every check of the
      *  declared payload passed, or the manifest declares no payload.
      *
@@ -3383,19 +3410,18 @@ oca_result_t oca_check_payload_at(
  *
  * It answers OCA_SECURE_TRUE only when @p ctx records all of these:
  *   - a secure-boot determination;
- *   - unless that determination is an exact "not in force", a complete
+ *   - a manifest stage that passed, in `manifest_verified`: the stage works
+ *     that word out from the result of every check it ran;
+ *   - unless the determination is an exact "not in force", a complete
  *     authentication of the manifest: every word
  *     oca_check_authentication_complete() requires;
  *   - a payload stage that passed, in `payload_verified`.
  *
- * It speaks only for the checks that leave such a record. The manifest
- * stage's other checks report through their result alone. Those are its
- * checks of the manifest's framing, hash and field values and of the signing
- * description, and its checks against the device: hardware identity,
- * lifecycle, version range, ROOT key revocation and the security version.
- * When one of them refuses and the stage does not stop there, this function
- * does not see it. It is a second test beside the result, and does not
- * replace the first.
+ * It speaks for the results the stages recorded, and for nothing else. A
+ * check that gives the wrong answer is recorded as a pass. And only
+ * oca_validate_manifest() leaves the manifest stage's word, so a sequence of
+ * checks composed by hand has no verdict. It is a second test beside the
+ * result, and does not replace the first.
  *
  * Call it after the payload stage, and act on the bundle only when that
  * stage returned OCA_OK and this returns OCA_SECURE_TRUE. Run the payload
@@ -3636,9 +3662,14 @@ oca_result_t oca_commit_security_state(
  *     revoked key is never exercised;
  *   - oca_check_security_version() runs BEFORE the signature as a cheap early
  *     reject, and again after it by default;
- *   - oca_check_authentication_complete() runs LAST, and its result is this
- *     function's result. Under secure boot it requires every word the checks
- *     above record, so the stage does not pass just by reaching its end.
+ *   - oca_check_authentication_complete() runs LAST. Under secure boot it
+ *     requires every word the checks above leave in the context.
+ *
+ * The stage does not pass just by reaching its end. It ORs the result of
+ * each check into a record before it tests that result, and works both its
+ * own OCA_OK and `manifest_verified` out from the record. A check whose
+ * refusal did not stop the stage therefore still leaves the stage refusing,
+ * with OCA_FAIL_MANIFEST_NOT_VERIFIED, and the word clear.
  *
  * Each of those orderings is pinned by a test in test/unit_test.c that observes
  * callback invocation counts, not just result codes — an ordering claim a
@@ -3660,7 +3691,12 @@ oca_result_t oca_commit_security_state(
  *                             declines the record, not the determination — an
  *                             internal context is used and every check runs
  *                             identically.
- * @retval OCA_OK                  Every manifest-level check passed.
+ * @retval OCA_OK                  Every manifest-level check passed, and
+ *                                 `manifest_verified` in the context holds
+ *                                 OCA_SECURE_TRUE.
+ * @retval OCA_FAIL_MANIFEST_NOT_VERIFIED  The stage reached its end, and its
+ *                                 record of the checks holds a refusal that
+ *                                 did not stop it.
  * @retval OCA_FAIL_INVALID_ARG    @p body was NULL.
  * @retval OCA_FAIL_TRUNCATED      @p body_length is short of the variant body.
  * @retval OCA_FAIL_SECURE_BOOT_STATE_CHANGED  A secure-boot reporter stopped
