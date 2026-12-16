@@ -11550,6 +11550,142 @@ TEST(test_a_payload_is_never_reported_for_a_manifest_that_is_not_authenticated)
     ASSERT_EQ_INT(pt.len, 0);
 }
 
+/* ------------------------------------------------------------------ */
+/* The success codes are patterns                                     */
+/* ------------------------------------------------------------------ */
+
+/* OCA_OK and OCA_HW_OK are far from zero, from all ones and from every other
+ * pattern the library compares. A result that a fault zeroes, sets to all
+ * ones or changes by a few bits is then not a pass. */
+TEST(test_the_success_codes_are_far_from_every_other_pattern)
+{
+    static const uint32_t others[] = {
+        0u, 0xFFFFFFFFu, OCA_SECURE_TRUE, OCA_SECURE_FALSE,
+        OCA_VERDICT_VERIFIED, OCA_VERDICT_NOT_DUE,
+    };
+    for (unsigned i = 0u; i < sizeof others / sizeof others[0]; ++i) {
+        ASSERT_EQ_INT(bits_apart((uint32_t)OCA_OK, others[i]), 16);
+    }
+    /* Every refusal the library defines is a small number. */
+    for (uint32_t refusal = 1u; refusal <= 0xFFu; ++refusal) {
+        ASSERT_TRUE(bits_apart((uint32_t)OCA_OK, refusal) >= 8u);
+    }
+    /* A hardware reader's result is 16 bits wide. */
+    ASSERT_EQ_INT(bits_apart((uint32_t)OCA_HW_OK, 0u), 8);
+    ASSERT_EQ_INT(bits_apart((uint32_t)OCA_HW_OK, 0xFFFFu), 8);
+    ASSERT_TRUE(bits_apart((uint32_t)OCA_HW_OK, (uint32_t)OCA_HW_UNAVAILABLE) >= 6u);
+    ASSERT_TRUE(bits_apart((uint32_t)OCA_HW_OK, (uint32_t)OCA_HW_ERROR) >= 6u);
+}
+
+/* Each stub below does its job and then returns a plain zero in place of its
+ * success code. Zero is what a fault most often leaves in a result register,
+ * and what a callback returns when it runs off its end. */
+static oca_result_t zero_signature_cb(const oca_crypto_blob_t *sig,
+                                      const oca_crypto_blob_t *pk,
+                                      const oca_signed_message_t *message)
+{
+    (void)counting_signature_cb(sig, pk, message);
+    return 0u;
+}
+
+static oca_result_t zero_authorize_cb(const oca_crypto_blob_t *public_key,
+                                      const uint8_t select[16])
+{
+    (void)authorize_any_cb(public_key, select);
+    return 0u;
+}
+
+static oca_result_t zero_hash_cb(oca_hash_type_t type,
+                                 const uint8_t *msg, size_t msg_len,
+                                 uint8_t *out, size_t digest_len)
+{
+    (void)payload_hash_stub(type, msg, msg_len, out, digest_len);
+    return 0u;
+}
+
+static oca_result_t zero_revoke_reader(oca_key_algorithm_t algo, uint8_t out[16])
+{
+    (void)dev_get_revoke(algo, out);
+    return 0u;
+}
+
+static oca_result_t zero_secver_reader(uint8_t out[16])
+{
+    (void)dev_get_secver(out);
+    return 0u;
+}
+
+static oca_hw_result_t zero_identity_cb(oca_id_kind_t field, uint8_t out[32])
+{
+    (void)fixed_identity_cb(field, out);
+    return 0u;
+}
+
+TEST(test_a_zero_result_from_a_callback_is_never_a_pass)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_validation_context_t ctx;
+    build_secure_cleartext_bundle(buf);
+
+    /* The bundle passes with callbacks that return their success code. */
+    secure_cleartext_cb(&cb);
+    ASSERT_EQ_INT(oca_validate(buf, sizeof buf, &cb, &ctx, NULL), OCA_OK);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) == OCA_SECURE_TRUE);
+
+    /* The verifier. */
+    secure_cleartext_cb(&cb);
+    cb.verify_signature = zero_signature_cb;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, NULL) != OCA_OK);
+    ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+    /* The trust anchor. */
+    secure_cleartext_cb(&cb);
+    cb.is_key_authorized = zero_authorize_cb;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, NULL) != OCA_OK);
+    ASSERT_TRUE(ctx.secure_boot_key_authorized_classic != OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+    /* The digest. */
+    secure_cleartext_cb(&cb);
+    cb.hash = zero_hash_cb;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, NULL) != OCA_OK);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+    /* The reader of the device's key revocation, and then of its security
+     * version. */
+    secure_cleartext_cb(&cb);
+    cb.get_root_key_revocation = zero_revoke_reader;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, NULL) != OCA_OK);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+
+    secure_cleartext_cb(&cb);
+    cb.get_security_version = zero_secver_reader;
+    ASSERT_TRUE(oca_validate(buf, sizeof buf, &cb, &ctx, NULL) != OCA_OK);
+    ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
+}
+
+TEST(test_a_zero_result_from_a_hardware_reader_is_never_a_pass)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    oca_callbacks_t cb;
+    test_fixture_reset();
+    build_minimal_manifest(buf);
+    set_selector_bit(buf, 0);
+    buf[OCA_OFF_CHIPLET_ID + 0] = 0xDEu;
+    build_full_cb(&cb, buf);
+    g_fx.chiplet_id[0] = 0xDEu;
+
+    /* The manifest pins an identity byte that the device holds. */
+    ASSERT_EQ_INT(oca_validate(buf, sizeof buf, &cb, NULL, NULL), OCA_OK);
+
+    /* The same read, reported with a zero. */
+    cb.get_identity_bytes = zero_identity_cb;
+    ASSERT_EQ_INT(oca_validate(buf, sizeof buf, &cb, NULL, NULL),
+                  OCA_FAIL_CALLBACK_UNAVAILABLE);
+}
+
 /* Under secure boot the payload stage checks a payload only for a context
  * that records a complete authentication. A context that stops one check
  * short is refused before any digest is taken, and no plaintext is reported:
@@ -13140,6 +13276,9 @@ int main(int argc, char **argv)
                 test_a_manifest_that_is_not_authenticated_never_passes_the_manifest_stage);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_a_payload_is_never_reported_for_a_manifest_that_is_not_authenticated);
+    RUN_TEST(test_the_success_codes_are_far_from_every_other_pattern);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA, test_a_zero_result_from_a_callback_is_never_a_pass);
+    RUN_TEST_IF(CFG_CLASSIC, test_a_zero_result_from_a_hardware_reader_is_never_a_pass);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_the_payload_stage_refuses_a_manifest_that_is_not_authenticated);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,

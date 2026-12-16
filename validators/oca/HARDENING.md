@@ -157,6 +157,24 @@ A decision is stored in a word that a fault cannot easily turn into "yes".
 - **Limitations:** It protects the word only. It does not protect the branch
   that tests the word.
 
+### Hardened Result Code
+
+A success code is a bit pattern that a fault is unlikely to produce.
+
+- **Fault Addressed:** A change to one word that carries a result, and a
+  callback that returns without setting its result. Zero is the value a fault
+  most often leaves in a register.
+- **Implementation Rule:** Compare a result with `OCA_OK` or `OCA_HW_OK` by
+  name. Never test a result for truth. Never return a literal `0` for success.
+  Never use a result as bits: take its bits from `oca_refusal_bits()`.
+- **Shared Code:** `OCA_OK` and `OCA_HW_OK` in `lib/oca_validator.h`, and
+  `oca_refusal_bits()` in `lib/oca_verdict.h`. `OCA_OK` is sixteen bits away
+  from zero, from all ones, from both values of `oca_secure_bool_t` and from
+  both verdict patterns. `OCA_HW_OK` is 16 bits wide, and eight bits away from
+  zero and from `0xFFFF`.
+- **Limitations:** It does not protect the branch that tests the result. It
+  does not cover a callback that decides wrongly and then returns `OCA_OK`.
+
 ### Fail-Closed Start Value
 
 A word or a buffer starts out holding the value that refuses.
@@ -213,7 +231,8 @@ A check that passes leaves evidence in the context that it ran and passed.
   `secure_boot_key_authorized_pqc`, `secure_boot_authenticated` and
   `payload_verified`.
 - **Limitations:** The word is only as good as the result it is worked out
-  from. A callback's result is the callback's to protect.
+  from. A callback that decides wrongly and returns `OCA_OK` gives a word that
+  vouches.
 
 ### Completeness Check
 
@@ -303,6 +322,9 @@ single skipped instruction makes it accept, and the words that record it
 survive a change to one word. Each pattern's limitations are stated with the
 pattern above. A decision that is not in this table is not claimed to be
 hardened.
+
+Every check returns a Hardened Result Code, so a result that a fault changes
+to zero is a refusal. The table does not repeat that pattern in each row.
 
 | Decision | Fault Consequence | Protecting Patterns |
 |---|---|---|
@@ -413,6 +435,8 @@ into a running binary.
 | A digest is compared by two calls. The second answer goes into the record with no branch between the call and the store | `oca_check_payload_at()` | By construction |
 | The payload stage reads its record twice at its end, and refuses after each read | `oca_check_payload_at()` | By construction for the two reads. As compiled, the second refusal is a branch and not arithmetic, because the caller tests the result at once |
 | The second computation of the posture has one branch, on the manifest variant, and loads every value again | `oca_check_signature_posture()` | As compiled. It selects a bit with a multiply, so a core without the M extension gets different code |
+| The manifest stage builds `OCA_OK` once, in a register that calls preserve, and compares each check's result with it. A result of zero, or of any value but the pattern, takes the branch to the refusal | `oca_validate_manifest()` | By construction for the comparison. As compiled for the register: if one of the two instructions that build the pattern is skipped, every later comparison refuses |
+| The verdict word of a signature is the verifier's stored result XOR-ed with one constant, which is neither the verdict pattern nor `OCA_OK`. A result of zero gives a word that is not the verified pattern | `oca_check_signature()` | By construction |
 | Where a confirm finds secure boot not in force, it stores the register it has just compared and not a constant. One skipped branch there therefore stores "in force" | `oca_secure_boot_confirm()` | As compiled. The source assigns a constant, and a compiler is free to store one |
 
 Four properties of the instruction set matter to the fault model:
@@ -422,11 +446,10 @@ Four properties of the instruction set matter to the fault model:
 - **A 32-bit pattern takes two instructions to build**, `lui` and `addi`. If
   either is skipped, the register holds neither pattern, and a test for
   equality with the pattern that permits then refuses.
-- **Register `a0` carries both the first argument and the result.** Each check
-  in the manifest stage takes the body pointer as its first argument, and one
-  takes the length. A skipped call therefore leaves a non-zero value where
-  the result is expected, and the caller reads it as a refusal. This follows
-  from the calling convention and the argument order, not from the source.
+- **Register `a0` carries both the first argument and the result.** A skipped
+  call therefore leaves the first argument where the result is expected. No
+  argument of a check is the `OCA_OK` pattern, so the caller reads it as a
+  refusal.
 - **A compressed instruction is two bytes.** The model counts instructions. A
   fault that removes four bytes of compressed code removes two instructions,
   which the model counts as two faults. Pairs of adjacent instructions have
@@ -436,13 +459,16 @@ The measured cost in this build:
 
 | Item | Code Size |
 |---|---|
-| The whole library | about 15.0 KB |
+| The whole library | about 16.6 KB |
+| Success codes that are patterns | 1,563 bytes |
 | Vouching words worked out from results | 212 bytes |
 | The completeness check | 306 bytes |
 | The payload stage's record, the verdict and the re-check before decryption | 497 bytes |
 | The second computation of the posture and of the digests | 362 bytes |
 
-Those four items total about 1.4 KB, or 9% of the library. The hardened
+Those five items total about 2.9 KB, or 18% of the library. The success
+codes cost the most because every test of a result compares against a 32-bit
+pattern, where a test against zero is a single short instruction. The hardened
 booleans and the confirms have no separate figure, because the library has
 never been built without them. A manifest stage works out whether secure boot
 is in force nine times: once to record it, and eight times to confirm it. Each
@@ -486,8 +512,9 @@ for that hardening to be worth anything:
 - **Do not change the body between the manifest hash check and the signature
   check.** The digest is handed over only for the body pointer the hash check
   was given. The pointer names where the bytes were, not what they were.
-- **Return the exact patterns** from the two callbacks that answer in
-  `oca_secure_bool_t`.
+- **Return the exact patterns.** Return `OCA_OK` and `OCA_HW_OK` by name, and
+  `OCA_SECURE_TRUE` or `OCA_SECURE_FALSE` from the two callbacks that answer
+  in `oca_secure_bool_t`. A literal `0` is a failure.
 - **Keep each device reader's answer stable** for the whole of a validation.
 - **Run the payload stage for every manifest.** Pass a length of zero when the
   manifest declares no payload.
@@ -506,6 +533,8 @@ for that hardening to be worth anything:
   - It then builds a second copy with the protection removed as well. The
     same unit test must fail on that copy. This catches a unit test that has
     stopped testing the outcome.
+  - It gives each success code a second value. Every unit test must still
+    pass, which catches code that assumes a value for either code.
 - **Listings.** The listings are read by hand, as "Hardening on Compiled
   Targets" describes.
 

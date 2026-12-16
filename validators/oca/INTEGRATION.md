@@ -253,8 +253,8 @@ once its manifest's signature verifies (see
 The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
-decryption. Measured for rv32imc at `-Os`, that is about 6.0 KB of the default
-build's 15.1 KB. The entry points of those checks remain, so code that composes
+decryption. Measured for rv32imc at `-Os`, that is about 6.6 KB of the default
+build's 16.6 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
 in force it has nothing to do and returns `OCA_OK`; while it is in force, it
@@ -349,6 +349,13 @@ Populate the struct with `memset(&cb, 0, sizeof cb)` first, then assign what you
 implement. A NULL pointer is a valid state, not a stub to fill in: checks that do
 not need a callback never touch it, and a check that *does* need one fails with
 `OCA_FAIL_CALLBACK_UNAVAILABLE` rather than passing.
+
+**Return the success code by name.** `OCA_OK` and `OCA_HW_OK` are bit patterns,
+not zero. A callback that returns a literal `0`, or that returns without setting
+a result, has reported a failure. Compare a result with `OCA_OK` by name, and
+never test one for truth: `if (r)` is true for a pass. The codes are patterns so
+that a result register a fault has zeroed does not read as a pass; see
+[HARDENING.md](HARDENING.md), "Hardened Result Code".
 
 | Field | What it is | Prototype | Purpose, and why it is a callback | System resources it reaches for you |
 |---|---|---|---|---|
@@ -760,8 +767,8 @@ What follows for your code:
 
 ### Test the verdict as well as the result
 
-`OCA_OK` is zero, and your test of the payload step's result is one branch. A
-fault that skips that branch boots a payload the step refused. So the payload
+Your test of the payload step's result is one branch. A fault that skips that
+branch boots a payload the step refused. So the payload
 step also records its outcome in the validation context, in `payload_verified`,
 and `oca_validation_verdict()` gives you a second thing to test:
 
@@ -1588,6 +1595,13 @@ verifying a different construction from the one the packer signs.
 
 Changes an existing integration should check. Most show only at run time.
 
+- **The success codes are not zero.** `OCA_OK` is `0x1B398BA6` and `OCA_HW_OK`
+  is `0x561D`, where both were `0`. Code that returns and compares them by name
+  needs no change. Check for the rest: a callback that returns a literal `0`
+  for success now reports a failure; `if (r)` and `if (!r)` on a result are
+  wrong in both directions; a result variable initialized to `0` no longer
+  starts as a pass; and a callback library built against the old header must
+  be rebuilt. See [Callbacks you must provide](#callbacks-you-must-provide).
 - **The build configuration is a file.** The library needs a generated
   `oca_config.h` on the include path; see
   [Configuring the build](#configuring-the-build). `OCA_SUPPORT_CLASSIC`,

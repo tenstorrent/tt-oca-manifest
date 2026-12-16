@@ -34,6 +34,12 @@ result worked out from the record with no branch. The branch covers an
 instruction lost from the arithmetic, and the arithmetic covers a skipped
 branch. Two cases here take out one of the two along with a refusal's return.
 
+The two success codes, OCA_OK and OCA_HW_OK, are patterns and not zero, so a
+result that a fault zeroes is a refusal. That holds only while no code assumes
+a value for either: a result tested for truth, or OR-ed into a word as it is,
+works for one value and not for another. The last tests here give each code a
+second value in a copy of the library and require every unit test to pass.
+
 Each test here takes the return out of one refusal in a copy of the library,
 or takes one branch whatever the manifest and the device say. It builds the C
 unit tests against the copy, and requires the unit test that holds the outcome
@@ -532,6 +538,70 @@ def test_the_unit_tests_fail_a_library_that_trusts_a_forced_branch(tmp_path, dec
     without_these(validator, decision.protections)
 
     assert unit_test_outcomes(validator)[decision.held_by] == "FAIL"
+
+
+# A second value for each success code. Each keeps what the unit test of the
+# patterns requires of the first: the same distance from zero, from all ones
+# and from the other patterns.
+OTHER_SUCCESS_CODES = [
+    ("OCA_OK", "0x1B398BA6", "0x4BCCC52B"),
+    ("OCA_HW_OK", "0x561D", "0x6963"),
+]
+
+# The one place that turns a result into bits takes OCA_OK out of it, where a
+# library that assumes OCA_OK is zero uses the result as it is.
+RESULT_BITS_TAKE_OUT_THE_SUCCESS_CODE = Protection(
+    "oca_verdict.h", "return (uint32_t)result ^ (uint32_t)OCA_OK;",
+    "return (uint32_t)result;")
+
+
+def with_another_value(text: str, name: str, value: str, other: str) -> str:
+    """The public header `text` with the success code `name` given `other`
+    in place of `value`."""
+    written = re.compile(rf"(\b{name}\s*=\s*){value}\b")
+    assert len(written.findall(text)) == 1, (
+        f"{name} = {value} is not written once in oca_validator.h; if the value "
+        f"changed, update OTHER_SUCCESS_CODES rather than deleting the entry")
+    return written.sub(rf"\g<1>{other}", text)
+
+
+@pytest.mark.parametrize("name, value, other", OTHER_SUCCESS_CODES,
+                         ids=[name for name, _, _ in OTHER_SUCCESS_CODES])
+def test_the_library_does_not_depend_on_the_value_of_a_success_code(
+        tmp_path, name, value, other):
+    """With another pattern for the code, every unit test still passes: no
+    library code, and no unit test, assumes the value."""
+    validator = copy_of_the_validator(tmp_path / "validator")
+    header = validator / "lib" / "oca_validator.h"
+    header.write_text(with_another_value(header.read_text(), name, value, other))
+
+    outcomes = unit_test_outcomes(validator)
+    assert [test for test, outcome in outcomes.items() if outcome != "PASS"] == []
+
+
+def test_the_unit_tests_fail_a_library_that_assumes_a_zero_success_code(tmp_path):
+    """The other half of the test above. A library that uses a result as
+    bits, as it may when OCA_OK is zero, records a refusal for every pass
+    once OCA_OK is a pattern, and the unit tests must report it."""
+    validator = copy_of_the_validator(tmp_path / "validator")
+    without_these(validator, (RESULT_BITS_TAKE_OUT_THE_SUCCESS_CODE,))
+
+    assert "FAIL" in unit_test_outcomes(validator).values()
+
+
+def test_a_success_code_is_given_its_other_value_once():
+    text = "    OCA_OK   = 0x1B398BA6,\n    OCA_FAIL = 1,\n    OCA_HW_OK = 0x561D,\n"
+    assert with_another_value(text, "OCA_OK", "0x1B398BA6", "0x4BCCC52B") == (
+        "    OCA_OK   = 0x4BCCC52B,\n    OCA_FAIL = 1,\n    OCA_HW_OK = 0x561D,\n")
+    assert with_another_value(text, "OCA_HW_OK", "0x561D", "0x6963") == (
+        "    OCA_OK   = 0x1B398BA6,\n    OCA_FAIL = 1,\n    OCA_HW_OK = 0x6963,\n")
+
+
+@pytest.mark.parametrize("text", ["    OCA_OK = 0,\n",
+                                  "    OCA_OK = 0x1B398BA6, OCA_OK = 0x1B398BA6,\n"])
+def test_a_success_code_that_cannot_be_placed_is_reported(text):
+    with pytest.raises(AssertionError, match="update OTHER_SUCCESS_CODES"):
+        with_another_value(text, "OCA_OK", "0x1B398BA6", "0x4BCCC52B")
 
 
 def test_taking_out_a_return_leaves_the_rest_of_the_refusal():

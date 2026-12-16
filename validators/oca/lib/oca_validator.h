@@ -148,8 +148,14 @@ extern "C" {
  * remedies. Where two codes are easily confused, the enumerator below says what
  * separates them.
  *
- * A non-zero value never means "probably fine". Any code other than OCA_OK
- * means the manifest or payload MUST NOT be booted.
+ * Any code other than OCA_OK means the manifest or payload MUST NOT be booted.
+ *
+ * OCA_OK is not zero. It is a pattern sixteen bits away from zero, from all
+ * ones and from every other pattern this library compares, and no refusal is
+ * near it. A result that a fault zeroes, sets to all ones or changes by a few
+ * bits is therefore a refusal, and so is the result of a callback that
+ * returned without setting one. Compare a result with OCA_OK by name. Never
+ * test one for truth, and never return a literal 0 for success.
  *
  * Every type in this header that names a value from a list is a fixed-width
  * integer, and a like-named enum lists its values. A compiler chooses an
@@ -164,8 +170,8 @@ typedef uint32_t oca_result_t;
 
 /** @brief The values of oca_result_t. */
 enum oca_result {
-    /** Every check in this step passed. */
-    OCA_OK                              = 0,
+    /** Every check in this step passed. A pattern, not zero: see above. */
+    OCA_OK                              = 0x1B398BA6,
     /** Buffer is shorter than the structure being read. */
     OCA_FAIL_TRUNCATED                  = 1,
     /** Magic bytes match no known OCA variant. */
@@ -1004,7 +1010,7 @@ typedef uint16_t oca_hw_result_t;
 
 /** @brief The values of oca_hw_result_t. */
 enum oca_hw_result {
-    OCA_HW_OK          = 0,  /**< Value supplied. */
+    OCA_HW_OK          = 0x561D,  /**< Value supplied. A pattern, not zero. */
     OCA_HW_UNAVAILABLE = 1,  /**< Caller cannot supply this value (e.g. CLI flag absent). */
     OCA_HW_ERROR       = 2   /**< Read was attempted and failed. */
 };
@@ -3371,9 +3377,8 @@ oca_result_t oca_check_payload_at(
 /**
  * @brief The verdict of a validation, as a hardened word.
  *
- * A stage reports through its result, and OCA_OK is zero. The caller's test
- * of that result is one branch, and a fault that skips it carries a refused
- * bundle on. This function gives the caller a second thing to test. It does
+ * A stage reports through its result. The caller's test of that result is
+ * one branch, and a fault that skips it carries a refused bundle on. This function gives the caller a second thing to test. It does
  * not depend on any result: it reads what the stages recorded in @p ctx.
  *
  * It answers OCA_SECURE_TRUE only when @p ctx records all of these:

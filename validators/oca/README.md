@@ -255,6 +255,11 @@ branch, and then works the result out with no branch. Two cases take out one
 of the two along with a refusal's return, and the stage must still refuse on
 what remains.
 
+`OCA_OK` and `OCA_HW_OK` are bit patterns, so that a result a fault has
+zeroed is a refusal. The same test gives each a second value in a copy of the
+library and requires every unit test to pass, so code that assumes either
+value fails there.
+
 For each of these the test also builds a library without the protection and
 requires the unit test to fail, so a unit test that stopped exercising a
 refusal is caught. The test edits the source, so it models a branch that is
