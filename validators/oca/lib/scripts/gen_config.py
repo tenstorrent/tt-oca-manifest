@@ -177,7 +177,7 @@ PQC_SIGNATURES = (
 # manifest_hash_type and payload_hash_type draw on one list, governed together.
 HASHES = (
     _algorithm("hash", "sha2_256", 0x01, "SHA2-256", "OCA_CFG_HASH_SHA2_256"),
-    _algorithm("hash", "sha2_384", 0x02, "SHA2-384"),
+    _algorithm("hash", "sha2_384", 0x02, "SHA2-384", "OCA_CFG_HASH_SHA2_384"),
     _algorithm("hash", "sha2_512", 0x03, "SHA2-512"),
     _algorithm("hash", "sha3_256", 0x04, "SHA3-256"),
     _algorithm("hash", "sha3_384", 0x05, "SHA3-384"),

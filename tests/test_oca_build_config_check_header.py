@@ -191,7 +191,7 @@ UNGENERATED_HEADERS = [
     pytest.param({"values": {"OCA_CFG_VARIANT_PQC": "0"}},
                  "enables a PQC signature algorithm without [variants] oca_pqc",
                  id="pqc-signature-without-pqc"),
-    pytest.param({"values": {"OCA_CFG_HASH_SHA2_256": "0"}},
+    pytest.param({"values": {"OCA_CFG_HASH_SHA2_256": "0", "OCA_CFG_HASH_SHA2_384": "0"}},
                  "enables no hash",
                  id="no-hash"),
     pytest.param({"values": {"OCA_CFG_KDF_SP800_108_HMAC_SHA256": "0"}},
@@ -414,8 +414,8 @@ def test_no_hash_digest_may_outgrow_the_hash_fields(tmp_path, size, fits):
 
 
 @pytest.mark.parametrize("size, fits", [
-    pytest.param(32, True, id="sha2-256-at-the-maximum"),
-    pytest.param(31, False, id="sha2-256-past-the-maximum"),
+    pytest.param(48, True, id="sha2-384-at-the-maximum"),
+    pytest.param(47, False, id="sha2-384-past-the-maximum"),
 ])
 def test_no_hash_row_may_outgrow_the_digest_buffers(tmp_path, size, fits):
     """Every digest buffer is OCA_HASH_MAX_DIGEST_SIZE wide, so a hash row whose

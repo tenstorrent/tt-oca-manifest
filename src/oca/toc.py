@@ -9,7 +9,6 @@ the OCA boot manifest specification. Every field is written through an
 
 from __future__ import annotations
 
-import hashlib
 import struct
 from typing import Any, Dict
 
@@ -105,7 +104,8 @@ def _description_field(image_meta: Dict[str, Any]) -> bytes:
     return encoded.ljust(oca_consts.LEN_TOC_ENTRY_DESCRIPTION, b"\x00")
 
 
-def build_toc_entry(image_meta: Dict[str, Any], image_bytes: bytes) -> bytes:
+def build_toc_entry(image_meta: Dict[str, Any], image_bytes: bytes,
+                    hash_type: int = oca_consts.OcaClassicHashType.SHA2_256.value) -> bytes:
     """Build a 280-byte TOC entry for one image.
 
     image_meta:
@@ -165,7 +165,7 @@ def build_toc_entry(image_meta: Dict[str, Any], image_bytes: bytes) -> bytes:
                              field_name="payload_images")
     packed_version = (major << 48) | (minor << 24) | patch
 
-    image_hash = hashlib.sha256(image_bytes).digest()
+    image_hash = oca_consts.hash_digest(hash_type, image_bytes)
     image_hash_field = image_hash.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
 
     entry = bytearray(oca_consts.TOC_ENTRY_SIZE)

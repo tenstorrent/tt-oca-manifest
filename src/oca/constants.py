@@ -22,6 +22,7 @@ Field-level decoders under `validators/oca/lib/` may also need
 updates if the field is constraint-bearing.
 """
 
+import hashlib
 from collections import namedtuple
 from enum import Enum
 
@@ -102,11 +103,10 @@ MANIFEST_IDENTIFIER_MAX_TEXT = 8
 PUBLIC_KEY_CLASSIC_SIZE = 532
 SIGNATURE_CLASSIC_SIZE = 512
 
-# Hash field size: 64 bytes total. The configured manifest_hash_type's digest
-# occupies the leading bytes (32 for SHA-256, the only type the packer emits); the
-# remainder is 0x00 padding.
+# Hash field size: 64 bytes total. The digest of the field's hash type occupies
+# the leading bytes, 32 for SHA2-256 and 48 for SHA2-384; the remainder is 0x00
+# padding. hash_digest_size() gives the length for a type.
 HASH_FIELD_SIZE = 64
-MANIFEST_HASH_DIGEST_SIZE = 32
 
 # Payload encryption. Supported modes: AES-128-CBC (encryption_type 0x01) and
 # AES-256-CBC (0x02). For BOTH modes the key is derived via NIST SP 800-108r1
@@ -336,8 +336,26 @@ class OcaClassicSignatureType(Enum):
 
 
 class OcaClassicHashType(Enum):
-    """OCA `*_hash_type` byte values; the packer supports SHA2-256 only."""
+    """OCA `*_hash_type` byte values the packer writes."""
     SHA2_256 = 0x01
+    SHA2_384 = 0x02
+
+
+# The hashlib constructor for each hash type the packer writes.
+HASH_CONSTRUCTORS = {
+    OcaClassicHashType.SHA2_256.value: hashlib.sha256,
+    OcaClassicHashType.SHA2_384.value: hashlib.sha384,
+}
+
+
+def hash_digest(hash_type: int, data: bytes) -> bytes:
+    """The digest of `data` under one of the hash types the packer writes."""
+    return HASH_CONSTRUCTORS[hash_type](data).digest()
+
+
+def hash_digest_size(hash_type: int) -> int:
+    """The digest length, in bytes, of one of the hash types the packer writes."""
+    return HASH_CONSTRUCTORS[hash_type]().digest_size
 
 
 class OcaClassicSignatureEncoding(Enum):
@@ -481,6 +499,15 @@ CLASSIC_SIGNING_TYPES = {
 }
 PQC_SIGNING_TYPES = {
     OcaPqcSignatureType.ML_DSA_87.value: ManifestSignatureType.ML_DSA_87.value,
+}
+
+# The hash each classical signature type signs a digest of. manifest_hash is a
+# digest of the same bytes, the signed region, and the packer writes it with
+# this hash, so a consumer hashes the manifest once.
+CLASSIC_SIGNATURE_HASH_TYPES = {
+    OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value: OcaClassicHashType.SHA2_256.value,
+    OcaClassicSignatureType.ECDSA_P256_SHA256.value: OcaClassicHashType.SHA2_256.value,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value: OcaClassicHashType.SHA2_384.value,
 }
 
 

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 /*
- * openssl_crypto.c — SHA-256 + signature verification via OpenSSL 3.5+ EVP.
+ * openssl_crypto.c — digests and signature verification via OpenSSL 3.5+ EVP.
+ *
+ * The hash callback computes SHA2-256 and SHA2-384, the two a build can
+ * enable.
  *
  * The verify callback handles every supported primitive type:
  *   RSA-3072 PKCS#1 v1.5 + SHA-256  (signature_type = 0x01)
@@ -64,10 +67,23 @@ oca_result_t openssl_hash(oca_hash_type_t type,
                           const uint8_t *msg, size_t msg_len,
                           uint8_t *out_digest, size_t digest_len)
 {
-    if (type != OCA_HASH_TYPE_SHA2_256 || digest_len != 32u) {
+    const EVP_MD *md;
+    switch (type) {
+        case OCA_HASH_TYPE_SHA2_256: md = EVP_sha256(); break;
+        case OCA_HASH_TYPE_SHA2_384: md = EVP_sha384(); break;
+        default: return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    /* The library asks for exactly the digest's size. Anything else is a
+     * request this backend cannot answer. */
+    if (EVP_MD_get_size(md) <= 0 || digest_len != (size_t)EVP_MD_get_size(md)) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
-    return openssl_sha256(msg, msg_len, out_digest);
+    unsigned out_len = 0u;
+    if (EVP_Digest(msg, msg_len, out_digest, &out_len, md, NULL) != 1
+        || out_len != digest_len) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    return OCA_OK;
 }
 
 oca_result_t openssl_sha256(const uint8_t *msg, size_t msg_len,

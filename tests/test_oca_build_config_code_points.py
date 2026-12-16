@@ -268,7 +268,7 @@ END_ROW_TYPES = [
                  id="classical-signatures"),
     pytest.param("OCA_DER_UNDEFINED, 0u },\n#endif\n    { 0x00u,", "0x31u",
                  id="pqc-signatures"),
-    pytest.param("HASH_DIGEST_SIZE(32u) },\n#endif\n    { 0x00u,", "0x02u",
+    pytest.param("HASH_DIGEST_SIZE(48u) },\n#endif\n    { 0x00u,", "0x03u",
                  id="hashes"),
     pytest.param("{ 0x02u, OCA_AES_BLOCK_SIZE },\n#endif\n    { 0x00u,", "0x03u",
                  id="ciphers"),

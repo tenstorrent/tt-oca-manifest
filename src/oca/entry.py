@@ -117,7 +117,8 @@ def pack_oca_bundle(
 
     # 3. Assemble the cleartext payload (TOC + images).
     images = normalized["payload_images"]
-    payload_bytes, toc_byte_count, entry_ranges = assemble_multi_image_payload(images)
+    payload_bytes, toc_byte_count, entry_ranges = assemble_multi_image_payload(
+        images, normalized["payload_hash_type"])
 
     # 4. Optional payload encryption (AES-256-CBC or AES-128-CBC per encryption_type;
     #    key derived from the pre-shared secret via SP 800-108r1 CTR-HMAC-SHA-256 over
@@ -153,7 +154,8 @@ def pack_oca_bundle(
     # 5. Payload-level hashes: chain over the plaintext; payload_hash over the
     #    stored bytes (ciphertext when encrypted, else the cleartext TOC).
     payload_hash_field, payload_hash_chain_field = compute_payload_hashes(
-        payload_bytes, toc_byte_count, entry_ranges, ciphertext=ciphertext
+        payload_bytes, toc_byte_count, entry_ranges, ciphertext=ciphertext,
+        hash_type=normalized["payload_hash_type"],
     )
 
     # 6. Signed region. Includes public_key_classic when signing and the
@@ -175,7 +177,8 @@ def pack_oca_bundle(
     )
 
     # 7. Manifest hash over the signed region.
-    manifest_hash_field = compute_manifest_hash(signed_region, variant=variant)
+    manifest_hash_field = compute_manifest_hash(
+        signed_region, variant=variant, hash_type=normalized["manifest_hash_type"])
 
     # 8. One signature per enforced class, each over the whole signed region.
     signature_field = None
@@ -222,7 +225,8 @@ def pack_oca_bundle(
         if encryption_fields is not None and (iv_generated or kdf_generated):
             sidecar = encryption.write_encrypt_inputs_sidecar(
                 output_path,
-                manifest_hash_field[:oca_consts.MANIFEST_HASH_DIGEST_SIZE],
+                manifest_hash_field[:oca_consts.hash_digest_size(
+                    normalized["manifest_hash_type"])],
                 resolved_iv,
                 resolved_kdf_input,
                 iv_generated,

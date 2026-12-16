@@ -287,7 +287,7 @@ PQC-only and hybrid signing.
 |------|-----------|-----------------------------------|
 | Format selector | `oca-classic`, `oca-pqc`, `oca-combined` | — |
 | Signature algorithm | Classical class: RSA-3072 PKCS#1 v1.5 + SHA-256 (`0x01`), ECC P-256 + SHA-256 (`0x05`), ECC P-384 + SHA-384 (`0x06`), for both variants. PQC class (`oca-pqc`): ML-DSA-87 (`signature_type_pqc: 0x33`). PQC-only and hybrid signing | RSA-PSS, RSA-4096, ECC P-521, Ed25519, Ed448; ML-DSA-44 / -65, FN-DSA, SLH-DSA; KEM (ML-KEM) |
-| Hash algorithm | SHA-256 (`0x01`) | All others (`manifest_hash_type` / `payload_hash_type` ≠ `0x01`) |
+| Hash algorithm | SHA2-256 (`0x01`) and SHA2-384 (`0x02`), one for the whole bundle. A classically signed manifest takes the hash its signature is over; see [Manifest and payload hashes](#manifest-and-payload-hashes) | SHA2-512, SHA3 and SHAKE256; a `manifest_hash_type` other than the hash the classical signature is over; a `payload_hash_type` other than the manifest's |
 | Signing authority | `local`, `aws` for the classical class; `local` for ML-DSA-87 | `hsm`; `aws` for ML-DSA-87 |
 | Payload encryption | AES-256-CBC (`0x02`, the default) and AES-128-CBC (`0x01`), key derived from a pre-shared secret via SP 800-108r1 CTR-HMAC-SHA-256 over the 192-byte input block (`local` authority) | KEM-wrapped keys, any other cipher or KDF identifier, `aws` / `hsm` encryption authority |
 | Multi-image payload | Yes (`PTOC` TOC of 280-byte entries; images 8-byte aligned) | — |
@@ -300,6 +300,45 @@ PQC-only and hybrid signing.
 Configs that trigger a deferred feature fail fast with a single-line error of
 the form `error: OCA feature deferred to future pass: <feature> (field <field>)`
 within one second of tool invocation.
+
+### Manifest and payload hashes
+
+A bundle carries four kinds of hash: `manifest_hash` over the signed region,
+`payload_hash` over the payload's table of contents, the payload hash chain, and
+one hash per image in its table-of-contents entry. `manifest_hash_type` names the
+first and `payload_hash_type` the other three. The packer writes SHA2-256
+(`0x01`) or SHA2-384 (`0x02`), and one of them for the whole bundle.
+
+A classical signature is over a digest of the signed region, and `manifest_hash`
+is a digest of the same bytes. The packer uses one hash for both, so a consumer
+hashes the manifest once: the digest that checks `manifest_hash` is the digest
+the signature is verified against.
+
+| Signed with | Hash of the bundle |
+|---|---|
+| RSA-3072 (`0x01`) or ECC P-256 (`0x05`) | SHA2-256 |
+| ECC P-384 (`0x06`) | SHA2-384 |
+| ML-DSA-87 alone, or nothing | SHA2-256, or SHA2-384 when the config states it |
+
+Leave both fields out and the packer writes the hash in the table. Stating one is
+allowed when it agrees:
+
+```yaml
+signature_type: 0x06                # ECC P-384, over a SHA2-384 digest
+manifest_hash_type: 0x02            # optional: SHA2-384 is what 0x06 gives
+payload_hash_type: 0x02             # optional: follows manifest_hash_type
+```
+
+The packer rejects a `manifest_hash_type` that is not the hash the classical
+signature is over, and a `payload_hash_type` that is not the manifest's, naming
+the field. The format allows both combinations. This tooling does not write
+them, because each makes a consumer compute a second hash. ML-DSA-87 signs the
+signed region itself, not a digest of it, so it sets no hash: a hybrid manifest
+takes the hash of its classical signature.
+
+A consumer accepts only the hashes its build enables. The validator library
+checks each field by its own type and holds a manifest to no rule between the
+two.
 
 ### Payload encryption
 
@@ -772,7 +811,8 @@ Secure boot ensures that only authorized firmware can execute on the device. Whe
 - NIST P-384 curve (secp384r1)
 - ECDSA with deterministic signing (RFC 6979)
 - SHA-384 digest of the signed region. `manifest_hash` and the payload hashes
-  stay SHA-256, which the format allows
+  are SHA2-384 too, so a consumer needs one hash and computes it over the
+  manifest once
 - 96-byte signatures (48-byte r + 48-byte s Big Ints), or DER up to 104 bytes
 - About 192-bit security strength, where RSA-3072 and P-256 give about 128
 

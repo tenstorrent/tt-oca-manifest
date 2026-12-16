@@ -143,7 +143,7 @@ static const char *reason_for(oca_result_t r)
         case OCA_FAIL_DEMOTION_CONTROL:
             return "demotion_control has a reserved bit set";
         case OCA_FAIL_MANIFEST_HASH:
-            return "recomputed SHA-256 does not match the embedded hash";
+            return "recomputed digest does not match the embedded hash";
         case OCA_FAIL_SIGNATURE:
             return "signature verification failed";
         case OCA_FAIL_CALLBACK_UNAVAILABLE:

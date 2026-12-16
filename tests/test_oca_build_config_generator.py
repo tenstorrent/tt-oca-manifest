@@ -219,7 +219,7 @@ def test_every_algorithm_is_listed_by_its_format_code():
 
 
 def test_a_build_with_no_hash_is_refused():
-    assert problems_for(config_text(sha2_256="false")) == [
+    assert problems_for(config_text(sha2_256="false", sha2_384="false")) == [
         "no hash is enabled: [hash] must enable at least one, since every "
         "manifest carries a manifest_hash"]
 

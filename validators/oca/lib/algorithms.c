@@ -133,6 +133,9 @@ static const oca_hash_algorithm_t HASHES[] = {
 #if OCA_CFG_HASH_SHA2_256
     { 0x01u, HASH_DIGEST_SIZE(32u) },
 #endif
+#if OCA_CFG_HASH_SHA2_384
+    { 0x02u, HASH_DIGEST_SIZE(48u) },
+#endif
     { 0x00u, 0u },
 };
 

@@ -163,7 +163,8 @@ def _run_cli_at(cli: str, args: list[str]) -> subprocess.CompletedProcess:
      "pqc_basic", "pqc_secure_rsa", "encrypted_aes", "encrypted_aes_pqc",
      "multi_image", "secure_rsa_e3", "secure_rsa_der", "secure_rsa_e3_der",
      "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa",
-     "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384"],
+     "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384",
+     "basic_sha384", "encrypted_aes_ecdsa_p384"],
 )
 def test_cli_pass_for_each_fixture(fixture):
     bin_path = _pack_fixture(fixture)
@@ -523,14 +524,17 @@ def test_hash_only_cli_rejects_a_tampered_payload(tmp_path):
 
 _PAYLOAD_SECRET = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 _WRONG_SECRET = "11" * 32
-_ENC_BODY_SIZE = {"encrypted_aes": 4096, "encrypted_aes_pqc": 36864}
+_ENC_BODY_SIZE = {"encrypted_aes": 4096, "encrypted_aes_pqc": 36864,
+                  "encrypted_aes_ecdsa_p384": 4096}
 
 
 @pytest.mark.parametrize("fixture",
-                         ["encrypted_aes", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa"])
+                         ["encrypted_aes", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
+                          "encrypted_aes_ecdsa_p384"])
 def test_cli_encrypted_payload_roundtrips(fixture, tmp_path):
     """Correct secret → PASS, and the emitted plaintext is the decrypted
-    payload (PTOC-prefixed). Covers both variants and both signature classes."""
+    payload (PTOC-prefixed). Covers both variants, both signature classes and
+    both hashes."""
     bin_path = _pack_fixture(fixture)
     out = tmp_path / "plain.bin"
     result = _run_cli(["--manifest", bin_path, "--trust-any-root-key",
@@ -583,11 +587,12 @@ def test_cli_encrypted_secret_and_plaintext_not_leaked(tmp_path):
     assert plaintext[:32] not in combined, "plaintext leaked to output"
 
 
-def test_cli_encrypted_tampered_ciphertext_fails_before_decrypt(tmp_path):
-    src = _pack_fixture("encrypted_aes")
+@pytest.mark.parametrize("fixture", ["encrypted_aes", "encrypted_aes_ecdsa_p384"])
+def test_cli_encrypted_tampered_ciphertext_fails_before_decrypt(tmp_path, fixture):
+    src = _pack_fixture(fixture)
     tampered = tmp_path / "tampered.bin"
     data = bytearray(open(src, "rb").read())
-    data[_ENC_BODY_SIZE["encrypted_aes"] + 16] ^= 0xFF  # flip a ciphertext byte
+    data[_ENC_BODY_SIZE[fixture] + 16] ^= 0xFF  # flip a ciphertext byte
     tampered.write_bytes(bytes(data))
     result = _run_cli(["--manifest", str(tampered), "--trust-any-root-key",
                        "--payload-secret", _PAYLOAD_SECRET])
@@ -635,15 +640,25 @@ def _set_entry_u64(data: bytearray, index: int, field_offset: int, value: int) -
     data[base:base + 8] = value.to_bytes(8, "little")
 
 
+# The digests the default build computes, by hash type value.
+_HASHLIB = {0x01: hashlib.sha256, 0x02: hashlib.sha384}
+
+
+def _hash_field(digest: bytes) -> bytes:
+    """A digest as a hash field holds it: at the start, zero after it."""
+    from tt_boot_manifest.oca import constants as oca_consts
+    return digest.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
+
+
 def _reseal_cleartext_bundle(data: bytearray) -> None:
     """Recompute payload_hash, payload_hash_chain, and manifest_hash in place for
-    an unsigned cleartext Classic bundle, so only a deliberate defect remains."""
-    import hashlib
-
+    an unsigned cleartext Classic bundle, each with the hash the body names, so
+    only a deliberate defect remains."""
     from tt_boot_manifest.oca import constants as oca_consts
 
     body = oca_consts.OCA_CLASSIC_BODY_SIZE
-    digest_size = oca_consts.MANIFEST_HASH_DIGEST_SIZE
+    payload_digest = _HASHLIB[data[oca_consts.OFF_PAYLOAD_HASH_TYPE]]
+    manifest_digest = _HASHLIB[data[oca_consts.OFF_MANIFEST_HASH_TYPE]]
     payload = bytes(data[body:])
 
     hashed_len = int.from_bytes(
@@ -651,22 +666,24 @@ def _reseal_cleartext_bundle(data: bytearray) -> None:
              oca_consts.OFF_PAYLOAD_HASHED_LENGTH + 8], "little")
 
     # payload_hash covers the TOC region (payload_hashed_length bytes).
-    ph = hashlib.sha256(payload[:hashed_len]).digest()
-    data[oca_consts.OFF_PAYLOAD_HASH:oca_consts.OFF_PAYLOAD_HASH + digest_size] = ph
+    ph = payload_digest(payload[:hashed_len]).digest()
+    data[oca_consts.OFF_PAYLOAD_HASH:
+         oca_consts.OFF_PAYLOAD_HASH + oca_consts.HASH_FIELD_SIZE] = _hash_field(ph)
 
     # payload_hash_chain: H(TOC), then fold in H(image bytes) per stored entry.
-    chain = hashlib.sha256(payload[:hashed_len]).digest()
+    chain = payload_digest(payload[:hashed_len]).digest()
     for i in range(_toc_image_count(payload)):
         off = _entry_u64(payload, i, oca_consts.OFF_TOC_ENTRY_OFFSET)
         ln = _entry_u64(payload, i, oca_consts.OFF_TOC_ENTRY_LENGTH)
-        chain = hashlib.sha256(
-            chain + hashlib.sha256(payload[off:off + ln]).digest()).digest()
+        chain = payload_digest(
+            chain + payload_digest(payload[off:off + ln]).digest()).digest()
     data[oca_consts.OFF_PAYLOAD_HASH_CHAIN:
-         oca_consts.OFF_PAYLOAD_HASH_CHAIN + digest_size] = chain
+         oca_consts.OFF_PAYLOAD_HASH_CHAIN + oca_consts.HASH_FIELD_SIZE] = _hash_field(chain)
 
     # manifest_hash over the signed region (no signature: secure_boot is 0).
-    mh = hashlib.sha256(bytes(data[:oca_consts.OCA_CLASSIC_SIGNED_REGION_END])).digest()
-    data[oca_consts.OFF_MANIFEST_HASH:oca_consts.OFF_MANIFEST_HASH + digest_size] = mh
+    mh = manifest_digest(bytes(data[:oca_consts.OCA_CLASSIC_SIGNED_REGION_END])).digest()
+    data[oca_consts.OFF_MANIFEST_HASH:
+         oca_consts.OFF_MANIFEST_HASH + oca_consts.HASH_FIELD_SIZE] = _hash_field(mh)
 
 
 def _tampered_bundle(tmp_path, fixture: str, name: str, mutate, reseal: bool = True) -> str:
@@ -1354,10 +1371,13 @@ def _default_toc_max_images() -> int:
 
 def _build_config_text(toc_max_images=256, rsa=True, ecdsa=True, ecdsa_p384=True,
                        ml_dsa=True, der_rsa=True, der_ecdsa=True, aes_128=True,
-                       aes_256=True, encryption=True) -> str:
+                       aes_256=True, encryption=True, sha2_256=True,
+                       sha2_384=True) -> str:
     """A complete build configuration: the shipped default, with the given changes."""
     return build_config.config_text({
         "limits.toc_max_images": toc_max_images,
+        "hash.sha2_256": sha2_256,
+        "hash.sha2_384": sha2_384,
         "signature_classic.rsa_3072_pkcs1v15_sha256": rsa,
         "signature_classic.ecdsa_p256_sha256": ecdsa,
         "signature_classic.ecdsa_p384_sha384": ecdsa_p384,
@@ -1497,20 +1517,22 @@ def ecdsa_raw_only_cli(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def rsa_raw_only_cli(tmp_path_factory):
-    """RSA-3072 with raw public keys only, and AES-256-CBC only: no ECDSA, no
-    ML-DSA, no DER, no AES-128-CBC."""
+    """RSA-3072 with raw public keys only, AES-256-CBC only and SHA2-256 only:
+    no ECDSA, no ML-DSA, no DER, no AES-128-CBC, no SHA2-384."""
     return _configured_cli(str(tmp_path_factory.mktemp("rsa-raw-only")),
                            _build_config_text(ecdsa=False, ecdsa_p384=False,
                                               ml_dsa=False, der_rsa=False,
-                                              der_ecdsa=False, aes_128=False))
+                                              der_ecdsa=False, aes_128=False,
+                                              sha2_384=False))
 
 
 @pytest.fixture(scope="module")
 def ecdsa_p384_only_cli(tmp_path_factory):
-    """ECDSA P-384 alone, with DER signatures: no RSA, no P-256, no ML-DSA."""
+    """ECDSA P-384 alone, with DER signatures, and SHA2-384 alone: no RSA, no
+    P-256, no ML-DSA, no SHA2-256."""
     return _configured_cli(str(tmp_path_factory.mktemp("ecdsa-p384-only")),
                            _build_config_text(rsa=False, ecdsa=False, ml_dsa=False,
-                                              der_rsa=False))
+                                              der_rsa=False, sha2_256=False))
 
 
 @pytest.fixture(scope="module")
@@ -1532,6 +1554,13 @@ def no_encryption_cli(tmp_path_factory):
     ("ecdsa_p384_only_cli", "secure_ecdsa", "ALGORITHM_NOT_ENABLED"),
     ("ecdsa_p384_only_cli", "secure_rsa", "ALGORITHM_NOT_ENABLED"),
     ("ecdsa_p384_only_cli", "pqc_hybrid_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "basic_sha384", "PASS"),
+    ("ecdsa_p384_only_cli", "encrypted_aes_ecdsa_p384", "PASS"),
+    ("ecdsa_p384_only_cli", "basic", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "pqc_basic", "ALGORITHM_NOT_ENABLED"),
+    ("rsa_raw_only_cli", "basic", "PASS"),
+    ("rsa_raw_only_cli", "basic_sha384", "ALGORITHM_NOT_ENABLED"),
+    ("rsa_raw_only_cli", "encrypted_aes_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "secure_rsa", "PASS"),
     ("rsa_raw_only_cli", "pqc_secure_rsa", "PASS"),
     ("rsa_raw_only_cli", "secure_rsa_der", "ALGORITHM_NOT_ENABLED"),
@@ -2346,9 +2375,9 @@ def test_cli_reports_a_reason_for_every_refusal_it_can_produce(tmp_path):
 
 def _reseal_manifest_hash(data: bytearray) -> None:
     """Recompute manifest_hash over the signed region in place, for either
-    variant. Any signature over the region is left stale."""
-    import hashlib
-
+    variant, with the hash the body names; SHA-256 stands in for a type the
+    default build does not compute. Any signature over the region is left
+    stale."""
     from tt_boot_manifest.oca import constants as oca_consts
 
     if bytes(data[:4]) == oca_consts.OCAP_MAGIC:
@@ -2357,8 +2386,9 @@ def _reseal_manifest_hash(data: bytearray) -> None:
     else:
         region_end = oca_consts.OCA_CLASSIC_SIGNED_REGION_END
         hash_off = oca_consts.OFF_MANIFEST_HASH
-    digest = hashlib.sha256(bytes(data[:region_end])).digest()
-    data[hash_off:hash_off + len(digest)] = digest
+    digest_of = _HASHLIB.get(data[oca_consts.OFF_MANIFEST_HASH_TYPE], hashlib.sha256)
+    data[hash_off:hash_off + oca_consts.HASH_FIELD_SIZE] = _hash_field(
+        digest_of(bytes(data[:region_end])).digest())
 
 
 def _set_le(data: bytearray, offset: int, width: int, value: int) -> None:
@@ -3311,30 +3341,30 @@ def test_cli_refuses_a_der_ecdsa_signature_with_bytes_past_its_maximum(tmp_path)
 #
 # manifest_hash_type and payload_hash_type name the digests, and an encrypted
 # payload names its cipher, key derivation and input-key source. The default
-# build enables SHA2-256 and derives from the pre-shared secret through
-# SP 800-108r1 with HMAC-SHA-256; anything else is refused by name rather than
-# hashed or decrypted as if it were.
+# build enables SHA2-256 and SHA2-384, and derives from the pre-shared secret
+# through SP 800-108r1 with HMAC-SHA-256; anything else is refused by name
+# rather than hashed or decrypted as if it were.
 # ---------------------------------------------------------------------------
 
-_SHA2_384 = 0x02
+_SHA2_512 = 0x03
 _SHAKE256_512 = 0x08
 
 
 def test_cli_refuses_digests_it_does_not_compute_even_when_resealed_as_sha256(tmp_path):
-    """A manifest declaring SHA2-384 and SHAKE256-512, with manifest_hash
+    """A manifest declaring SHA2-512 and SHAKE256-512, with manifest_hash
     recomputed as SHA-256: a Consumer that honours the declared types rejects
     it, so this one must too."""
     data = _fixture_bytes("basic")
-    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = _SHA2_384
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = _SHA2_512
     data[oca_constants.OFF_PAYLOAD_HASH_TYPE] = _SHAKE256_512
     _reseal_manifest_hash(data)
-    _assert_refused(_run_bundle(tmp_path, data, "declared_sha384", flags=()),
+    _assert_refused(_run_bundle(tmp_path, data, "declared_sha512", flags=()),
                     "ALGORITHM_NOT_ENABLED")
 
 
 @pytest.mark.parametrize("fixture,offset,value,code", [
-    ("basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_384, "ALGORITHM_NOT_ENABLED"),
-    ("pqc_basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_384, "ALGORITHM_NOT_ENABLED"),
+    ("basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_512, "ALGORITHM_NOT_ENABLED"),
+    ("pqc_basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_512, "ALGORITHM_NOT_ENABLED"),
     ("basic", oca_constants.OFF_PAYLOAD_HASH_TYPE, _SHAKE256_512, "ALGORITHM_NOT_ENABLED"),
     ("pqc_basic", oca_constants.OFF_PAYLOAD_HASH_TYPE, 0x00, "ALGORITHM_RESERVED"),
     ("basic", oca_constants.OFF_MANIFEST_HASH_TYPE, 0x09, "ALGORITHM_RESERVED"),
@@ -3347,6 +3377,76 @@ def test_cli_refuses_an_unsupported_hash_type(tmp_path, fixture, offset, value, 
     result = _run_bundle(tmp_path, data, f"{fixture}_hash_type_{offset}", flags=())
     _assert_refused(result, code)
     assert not result.stderr.rstrip().endswith(b": ok"), result.stderr
+
+
+# (fixture, digest size): an unsigned bundle of each hash the default build
+# computes.
+_HASH_FIXTURES = [("basic", 32), ("basic_sha384", 48)]
+_HASH_FIXTURE_IDS = ["sha2-256", "sha2-384"]
+
+# (field, offset in the body, the code a wrong digest there draws)
+_BODY_HASH_FIELDS = [
+    ("manifest_hash", oca_constants.OFF_MANIFEST_HASH, "MANIFEST_HASH"),
+    ("payload_hash", oca_constants.OFF_PAYLOAD_HASH, "PAYLOAD_HASH"),
+    ("payload_hash_chain", oca_constants.OFF_PAYLOAD_HASH_CHAIN, "PAYLOAD_HASH_CHAIN"),
+]
+
+
+@pytest.mark.parametrize("fixture,digest_size", _HASH_FIXTURES, ids=_HASH_FIXTURE_IDS)
+def test_cli_the_packed_hashes_are_of_the_type_the_manifest_names(fixture, digest_size):
+    """Each hash field holds a digest of the named type's size and zero after
+    it, so a pass is a pass over that many bytes."""
+    data = _fixture_bytes(fixture)
+    assert data[oca_constants.OFF_MANIFEST_HASH_TYPE] == data[oca_constants.OFF_PAYLOAD_HASH_TYPE]
+    digest_of = _HASHLIB[data[oca_constants.OFF_MANIFEST_HASH_TYPE]]
+    assert digest_of().digest_size == digest_size
+    for _name, offset, _code in _BODY_HASH_FIELDS:
+        field = bytes(data[offset:offset + oca_constants.HASH_FIELD_SIZE])
+        assert any(field[digest_size - 16:digest_size])
+        assert field[digest_size:] == bytes(oca_constants.HASH_FIELD_SIZE - digest_size)
+    signed_region = bytes(data[:oca_constants.OCA_CLASSIC_SIGNED_REGION_END])
+    assert bytes(data[oca_constants.OFF_MANIFEST_HASH:
+                      oca_constants.OFF_MANIFEST_HASH + digest_size]) \
+        == digest_of(signed_region).digest()
+
+
+@pytest.mark.parametrize("field,offset,code", _BODY_HASH_FIELDS,
+                         ids=[name for name, _offset, _code in _BODY_HASH_FIELDS])
+@pytest.mark.parametrize("fixture,digest_size", _HASH_FIXTURES, ids=_HASH_FIXTURE_IDS)
+def test_cli_compares_every_byte_of_each_digest(tmp_path, fixture, digest_size,
+                                                field, offset, code):
+    """The first and the last byte of each digest are compared, and so is the
+    byte after it, which must be zero. For SHA2-384 the last byte is one a
+    comparison sized for SHA2-256 would not reach."""
+    for position in (0, digest_size - 1, digest_size):
+        data = _fixture_bytes(fixture)
+        data[offset + position] ^= 0x01
+        if field != "manifest_hash":
+            _reseal_manifest_hash(data)
+        _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_{field}_{position}", flags=()),
+                        code)
+
+
+def test_cli_accepts_a_manifest_hash_of_another_type_than_the_payloads(tmp_path):
+    """The library holds a manifest to no rule between its two hash types, so
+    a SHA2-256 manifest hash over a SHA2-384 payload validates. The packer
+    writes one hash for both; tests/test_oca_hash_types.py holds it to that."""
+    data = _fixture_bytes("basic_sha384")
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = 0x01
+    _reseal_manifest_hash(data)
+    assert data[oca_constants.OFF_PAYLOAD_HASH_TYPE] == 0x02
+    assert bytes(data[oca_constants.OFF_MANIFEST_HASH + 32:
+                      oca_constants.OFF_MANIFEST_HASH + 64]) == bytes(32)
+    _assert_passed(_run_bundle(tmp_path, data, "sha256_over_sha384", flags=()))
+
+
+def test_cli_refuses_a_sha2_384_digest_declared_as_sha2_256(tmp_path):
+    """A manifest that names SHA2-256 over a SHA2-384 digest is refused: the
+    sixteen bytes past a SHA2-256 digest must be zero."""
+    data = _fixture_bytes("basic_sha384")
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = 0x01
+    _assert_refused(_run_bundle(tmp_path, data, "sha384_as_sha256", flags=()),
+                    "MANIFEST_HASH")
 
 
 def _encrypted_with(field: str, value: int) -> bytearray:

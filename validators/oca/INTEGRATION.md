@@ -254,7 +254,7 @@ The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
 decryption. Measured for rv32imc at `-Os`, that is about 4.4 KB of the default
-build's 12.3 KB. The entry points of those checks remain, so code that composes
+build's 12.7 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
 in force it has nothing to do and returns `OCA_OK`; while it is in force, it
@@ -346,7 +346,7 @@ not need a callback never touch it, and a check that *does* need one fails with
 
 | Field | What it is | Prototype | Purpose, and why it is a callback | System resources it reaches for you |
 |---|---|---|---|---|
-| `hash` | Message digest | `oca_result_t (*)(oca_hash_type_t type, const uint8_t *msg, size_t msg_len, uint8_t *out_digest, size_t digest_len)` | Every integrity check in the library is built on this one primitive — `manifest_hash` with the manifest's `manifest_hash_type`; `payload_hash`, `payload_hash_chain` and per-image entry hashes with its `payload_hash_type`. The library asks only for a digest its build enables (SHA2-256, `OCA_HASH_TYPE_SHA2_256`, is the one that can be enabled today), and `digest_len` is always that digest's size; a backend without one returns `OCA_FAIL_CALLBACK_UNAVAILABLE`. The library ships no hash implementation, so the target can use its accelerator instead of paying for a software one in ROM. **Required on every path**; `manifest_hash` runs unconditionally and early, so a NULL here fails immediately. | SHA-2 engine or accelerator; whatever DMA/clock/power gating it needs. Software SHA-256 if there is no engine. |
+| `hash` | Message digest | `oca_result_t (*)(oca_hash_type_t type, const uint8_t *msg, size_t msg_len, uint8_t *out_digest, size_t digest_len)` | Every integrity check in the library is built on this one primitive — `manifest_hash` with the manifest's `manifest_hash_type`; `payload_hash`, `payload_hash_chain` and per-image entry hashes with its `payload_hash_type`. The library asks only for a digest its build enables (SHA2-256 and SHA2-384 are the two that can be enabled today), and `digest_len` is always that digest's size, 32 or 48 bytes; a backend without one returns `OCA_FAIL_CALLBACK_UNAVAILABLE`. The library ships no hash implementation, so the target can use its accelerator instead of paying for a software one in ROM. **Required on every path**; `manifest_hash` runs unconditionally and early, so a NULL here fails immediately. | SHA-2 engine or accelerator; whatever DMA/clock/power gating it needs. Software SHA-2 if there is no engine. |
 | `verify_signature` | Signature verification | `oca_result_t (*)(const oca_crypto_blob_t *signature, const oca_crypto_blob_t *public_key, const uint8_t *signed_region, size_t signed_region_len)` | The library's only authenticity primitive — it establishes trust in the signed region, and transitively in every digest that region carries. Invoked once per signature class the manifest enforces: a hybrid manifest produces one classical call and one PQC call, and both must verify. This library composes and enforces the AND result of the two signatures. Algorithm and encoding vary (classical: RSA-3072 PKCS#1 v1.5 with SHA-256, ECDSA P-256 with SHA-256 or ECDSA P-384 with SHA-384, DER or raw; PQC: ML-DSA-87 today, raw only) so the `oca_crypto_blob_t` descriptors tell you which, and `key_algorithm` names the family. Each blob's `length` is its validated size; read no further than it, and parse a DER value within it — a DER public key must occupy exactly `length` bytes, and a DER ECDSA signature, whose `length` is its algorithm's maximum (72 bytes for P-256, 104 for P-384), may be followed only by zero bytes up to it. A raw ECDSA key is the uncompressed point `0x04 || X || Y` and a raw signature is `r || s`, each value one coordinate wide: 32 bytes for P-256 and 48 for P-384. Hash `signed_region` with the digest the primitive names, never with another's: a P-384 signature is over SHA-384. For ML-DSA-87 the contract is pure FIPS 204 ML-DSA.Verify over `signed_region` exactly as given, with the empty context: no pre-hash and no HashML-DSA (an engine that takes μ computes it as [Enabling PQC secure boot](#enabling-pqc-secure-boot) shows). The key is the raw 2592-byte FIPS 204 public-key encoding and the signature the raw 4627-byte signature encoding. The library performs none of this cryptography. A backend without a PQC implementation returns `OCA_FAIL_CALLBACK_UNAVAILABLE` for `OCA_KEY_ALGO_PQC` and the manifest fails closed. Required under secure boot. | Public-key accelerator or bignum unit; constant-time modular arithmetic; any key-format parsing (DER) you need; a PQC signature engine or software implementation (ML-DSA today) for the PQC class. |
 | `decrypt_payload` | Payload key derivation + decryption | `oca_result_t (*)(const oca_decrypt_input_t *in, const uint8_t **out_plaintext, size_t *out_plaintext_len)` | Takes the input key from `in->key_source` — for the pre-shared source, resolving `in->secret_select` against your key store — derives the payload key over `in->kdf_input` with `in->kdf`, and decrypts with `in->cipher`; today the SP 800-108r1 CTR-HMAC-SHA-256 KDF and AES-CBC, stripping PKCS#7. It is a callback because **the provisioned secret is**: the library must never hold key material. Everything the operation reads is a named field on `in` — including the cipher and the secret index — so it never re-reads the manifest. The selector is an INDEX, never a secret: no key material crosses this boundary in either direction. Invoked only after the ciphertext's `payload_hash` verifies. Required only for encrypted payloads. | AES engine (CBC, 128/256-bit); HMAC-SHA-256 for the KDF; the **key store** holding the pre-shared secret — fuses, OTP, a key vault, or a derived-key slot the CPU cannot read. |
 | `get_identity_bytes` | Silicon identity readback | `oca_hw_result_t (*)(oca_id_kind_t field, uint8_t out[32])` | Supplies the chiplet / package / system ID the manifest is checked against, per `selector_bits`. The library holds no device state, so these can only come from silicon. Returning `OCA_HW_UNAVAILABLE` is a hard failure, never a silent pass. Required when the matching selector bit is set. | Identity fuses, OTP, ID ROM, or an ID register block. |
@@ -431,15 +431,23 @@ static my_engine_t *g_sha_engine;
 oca_result_t my_hash(oca_hash_type_t type, const uint8_t *msg, size_t len,
                      uint8_t *out, size_t out_len)
 {
-    /* Refuse what this function cannot compute exactly: another digest, or a
-     * length other than SHA2-256's. */
-    if (type != OCA_HASH_TYPE_SHA2_256 || out_len != 32u) {
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    /* Refuse what this function cannot compute exactly: a digest the engine
+     * does not have, or a length that is not the digest's. */
+    if (type == OCA_HASH_TYPE_SHA2_256 && out_len == 32u) {
+        return my_engine_sha256(g_sha_engine, msg, len, out)
+                   ? OCA_OK : OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
-    return my_engine_sha256(g_sha_engine, msg, len, out)
-               ? OCA_OK : OCA_FAIL_CALLBACK_UNAVAILABLE;
+    if (type == OCA_HASH_TYPE_SHA2_384 && out_len == 48u) {
+        return my_engine_sha384(g_sha_engine, msg, len, out)
+                   ? OCA_OK : OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    return OCA_FAIL_CALLBACK_UNAVAILABLE;
 }
 ```
+
+A part with one hash engine turns the other hash off in `[hash]`. The library
+then refuses a manifest that names it with `OCA_FAIL_ALGORITHM_NOT_ENABLED`
+before the callback is asked.
 
 The library used to forward one `void *` to every callback, and the shape had two
 problems worth knowing about if you are porting older code. It was untyped, so
@@ -1350,9 +1358,9 @@ Changes an existing integration should check. Most show only at run time.
   leave `ecdsa_p384_sha384` out of `[signature_classic]` in your configuration
   file. A file written before this setting existed already does.
 - **Declared algorithms are checked.** A `manifest_hash_type` or
-  `payload_hash_type` other than SHA2-256, and on an encrypted payload a
-  cipher, key derivation function or input-key source the build does not
-  enable, is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED` — or
+  `payload_hash_type` the build does not enable, and on an encrypted payload a
+  cipher, key derivation function or input-key source it does not enable, is
+  refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED` — or
   `OCA_FAIL_ALGORITHM_RESERVED` for a value the format reserves — before
   anything is hashed or decrypted. Such a manifest was previously hashed or
   decrypted as if it named the supported algorithm, and an unsupported cipher
@@ -1366,9 +1374,16 @@ Changes an existing integration should check. Most show only at run time.
   `oca_result_t` with no `default` needs both new cases.
 - **The hash callback names its digest.** `sha256` is replaced by `hash`, which
   takes the `oca_hash_type_t` the manifest names and the digest length to
-  write. Today the library only ever asks for `OCA_HASH_TYPE_SHA2_256` at 32
-  bytes, so an existing SHA-256 implementation needs only the new signature,
-  and a refusal of any other type.
+  write: `OCA_HASH_TYPE_SHA2_256` at 32 bytes or `OCA_HASH_TYPE_SHA2_384` at
+  48. An existing SHA-256 implementation needs the new signature and a refusal
+  of any other type.
+- **SHA2-384 hashes are on by default.** A manifest may name SHA2-384 for
+  `manifest_hash_type` and `payload_hash_type`, and the packer writes it for
+  every bundle signed with ECDSA P-384, so that the manifest is hashed once.
+  The default configuration enables it, and the `hash` callback is then asked
+  for 48-byte digests. To keep refusing it in the library, leave `sha2_384` out
+  of `[hash]`. A configuration file written before the setting existed already
+  does, and a build from it refuses every P-384 bundle the packer writes.
 - **The decryption input names the derivation.** `oca_decrypt_input_t` gains
   `kdf` and `key_source` (new types `oca_kdf_t`, `oca_key_source_t`), so a
   backend dispatches on what the manifest declares instead of assuming it.

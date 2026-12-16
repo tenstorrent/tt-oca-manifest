@@ -357,7 +357,10 @@ Supported signature algorithms are exactly RSA-3072 PKCS#1 v1.5 + SHA-256
 (`signature_type: 0x01`), ECDSA P-256 + SHA-256 (`signature_type: 0x05`) and ECDSA P-384 +
 SHA-384 (`signature_type: 0x06`) for the classical class, and ML-DSA-87
 (`signature_type_pqc: 0x33`) for the PQC class. An ECDSA signature is over the digest its type
-names; `manifest_hash` and the payload hashes are SHA-256 whichever type signs. ML-DSA-87 is
+names. `manifest_hash` and the payload hashes are SHA2-256 or SHA2-384, and one of them for a
+whole bundle: the packer writes the hash the classical signature is over, SHA2-384 for ECDSA
+P-384 and SHA2-256 for the other two, so that a consumer hashes the manifest once. It rejects a
+config that states another hash, or a payload hash that is not the manifest's. ML-DSA-87 is
 pure FIPS 204 ML-DSA signed over the raw signed region with the empty context. We do not
 pre-hash and do not use HashML-DSA. A signer or verifier that computes the message
 representative μ itself produces or accepts the same signature, so that is an implementation
@@ -701,6 +704,8 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | A `pqc-only` build verifies a classically signed manifest, or `[variants] oca_classic = false` sits beside `[signature_classic]` algorithms that are on | Expected. `[variants]` picks manifest layouts and `[signature_classic]` picks signature algorithms, which an OCA-PQC manifest carries too. For a build that verifies PQC signatures alone, also turn off every `[signature_classic]` algorithm and both `[der]` encodings |
 | `oca-combined` treated as a third manifest variant | It is a packaging mode that places already-built bundles; only `oca-classic` and `oca-pqc` are formats |
 | Two builds of the same PQC-signed config differ | Expected. ML-DSA signing is hedged, so the PQC signature value — `signature_size_pqc` bytes from OCA-PQC offset 6495, 4627 for ML-DSA-87 — varies between builds. Compare with `oca_fixtures.manifest_reader.mask_pqc_signature` and verify the signature instead — see "Deterministic and reproducible output" |
+| A config is rejected naming `manifest_hash_type` or `payload_hash_type` | The packer writes one hash for a bundle: the one its classical signature is over, SHA2-384 for ECDSA P-384 and SHA2-256 for RSA-3072 and ECDSA P-256, and the payload's hashes follow the manifest's. Remove the field, or state the value the message names. `README.md`, "Manifest and payload hashes", has the table |
+| A build refuses every ECDSA P-384 bundle with `ALGORITHM_NOT_ENABLED` although `ecdsa_p384_sha384` is on | The packer hashes a P-384 bundle with SHA2-384, and the build's configuration leaves `[hash] sha2_384` out. A switch left out is off |
 | A config is rejected over a signing field after setting `secure_boot: 0` or `secure_boot_classic: 0` | A signing field of a class that is off describes a signature the manifest will not carry, so the packer rejects it by name — a `0` or empty value included, since that still names the field; with secure boot off, both classes are. Remove it, or turn the class on. The two ROOT-key revocation bitmaps are not signing fields and may ride on any secure manifest |
 | Loading the ML-DSA-87 key fails with "this cryptography build cannot sign with ML-DSA-87" | The installed `cryptography` has no ML-DSA. Install 48.0.0 or later from its wheels, which bundle a new enough OpenSSL |
 | `oca-validate` refuses a hybrid or PQC-signed bundle with `ROOT_KEY_UNAUTHORIZED` despite `--root-key-digest` | Each signature class is authorized by its own anchor only, and an anchor only for the slot it is held at. Pass `--root-key-digest-pqc` for the PQC key as well, with a `<slot>:` prefix when the manifest selects a slot other than 0; a digest never authorizes the other family's key |

@@ -21,6 +21,7 @@ disabled = false
 
 [hash]
 sha2_256 = true
+sha2_384 = true
 
 [signature_classic]
 rsa_3072_pkcs1v15_sha256 = true

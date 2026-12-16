@@ -113,7 +113,7 @@ oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t enco
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 /** @brief The largest digest any hash a build can enable produces. */
-#define OCA_HASH_MAX_DIGEST_SIZE 32u
+#define OCA_HASH_MAX_DIGEST_SIZE 48u
 
 /* A digest is compared within its hash field, and the field is padded past it,
  * so no digest may be wider than the field. */

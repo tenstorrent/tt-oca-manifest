@@ -77,9 +77,11 @@ def shipped_config(name) -> str:
         return handle.read()
 
 
-# Between them, these take every setting but the one hash both ways.
+# Between them, these take every setting both ways.
 CONFIGURATIONS = {
     "default": config_text(),
+    "sha2-256-only": config_text({"hash.sha2_384": False}),
+    "sha2-384-only": config_text({"hash.sha2_256": False}),
     "classic-only": shipped_config("classic_only.toml"),
     "pqc-only": shipped_config("pqc_only.toml"),
     "hash-only": shipped_config("hash_only.toml"),
@@ -229,7 +231,7 @@ def test_the_configurations_take_every_setting_both_ways(tmp_path):
             if macro in seen:
                 seen[macro].add(value)
     single = {macro for macro, values in seen.items() if len(values) < 2}
-    assert single == {"OCA_CFG_HASH_SHA2_256"}, single
+    assert single == set(), single
 
 
 @pytest.mark.parametrize("configuration", sorted(CONFIGURATIONS))

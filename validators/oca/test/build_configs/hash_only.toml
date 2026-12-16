@@ -26,3 +26,4 @@ disabled = true
 
 [hash]
 sha2_256 = true
+sha2_384 = true

@@ -97,7 +97,7 @@ extern "C" {
  * payload of 8 MiB admits 30393 entries and 4.6e8 pair comparisons.
  *
  * That work is reachable BEFORE any signature check when secure boot is
- * disabled, because manifest_hash and payload_hash are unkeyed SHA-256 that
+ * disabled, because manifest_hash and payload_hash are unkeyed digests that
  * anyone able to write flash can recompute. Left uncapped it is an availability
  * problem on non-secure parts, not merely a fuzzing artifact.
  *
@@ -976,7 +976,8 @@ typedef uint16_t oca_hash_type_t;
 
 /** @brief The values of oca_hash_type_t. */
 enum oca_hash_type {
-    OCA_HASH_TYPE_SHA2_256 = 0x01  /**< SHA2-256, a 32-byte digest. */
+    OCA_HASH_TYPE_SHA2_256 = 0x01, /**< SHA2-256, a 32-byte digest. */
+    OCA_HASH_TYPE_SHA2_384 = 0x02  /**< SHA2-384, a 48-byte digest. */
 };
 
 /* ------------------------------------------------------------------ */

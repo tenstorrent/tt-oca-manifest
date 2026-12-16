@@ -41,9 +41,19 @@
 #define CFG_AES_128    OCA_CFG_CIPHER_AES_128_CBC
 #define CFG_AES_256    OCA_CFG_CIPHER_AES_256_CBC
 #define CFG_SECURE_BOOT (!OCA_CFG_SECURE_BOOT_DISABLED)
+#define CFG_SHA2_256   OCA_CFG_HASH_SHA2_256
+#define CFG_SHA2_384   OCA_CFG_HASH_SHA2_384
 
-/* The digest every fixture's hash fields hold: SHA2-256's. */
-#define SHA2_256_DIGEST_SIZE 32u
+/* The hash the fixtures declare: SHA2-256 where the build enables it, and
+ * SHA2-384 in a build that has only that. The stub digests are whatever the
+ * fixture stores, so a test that is not about one hash works with either. */
+#if CFG_SHA2_256
+#define TEST_HASH_TYPE   OCA_HASH_TYPE_SHA2_256
+#define TEST_DIGEST_SIZE 32u
+#else
+#define TEST_HASH_TYPE   OCA_HASH_TYPE_SHA2_384
+#define TEST_DIGEST_SIZE 48u
+#endif
 
 /* The cap tests build a TOC one entry past the cap, and the malformed-TOC case
  * writes four entries, so the fixture's TOC holds whichever is more. A cap past
@@ -208,12 +218,12 @@ static void fill_unused_identity(uint8_t *buf)
     memset(buf + OCA_OFF_SYSTEM_ID,  OCA_MANIFEST_UNUSED_BYTE, OCA_LEN_IDENTITY);
 }
 
-/* The algorithms every producer declares and this library computes: SHA2-256
- * for both digests, and the SP 800-108r1 KDF an encrypted payload uses. */
+/* The algorithms the fixtures declare: TEST_HASH_TYPE for both digests, and
+ * the SP 800-108r1 KDF an encrypted payload uses. */
 static void declare_supported_algorithms(uint8_t *buf)
 {
-    buf[OCA_OFF_MANIFEST_HASH_TYPE] = OCA_HASH_TYPE_SHA2_256;
-    buf[OCA_OFF_PAYLOAD_HASH_TYPE] = OCA_HASH_TYPE_SHA2_256;
+    buf[OCA_OFF_MANIFEST_HASH_TYPE] = TEST_HASH_TYPE;
+    buf[OCA_OFF_PAYLOAD_HASH_TYPE] = TEST_HASH_TYPE;
     buf[OCA_OFF_ENCRYPTION_KDF] =
         (uint8_t)(OCA_KDF_SP800_108_HMAC_SHA256 & 0xFFu);
     buf[OCA_OFF_ENCRYPTION_KDF + 1] =
@@ -510,7 +520,7 @@ typedef struct {
      * the ciphertext hash fail to match. */
     const uint8_t *ciphertext;
     size_t         ciphertext_len;
-    uint8_t        ct_digest[32];
+    uint8_t        ct_digest[OCA_LEN_HASH_FIELD];
     bool           return_ct_digest;
 
     /* Invocation counters, deliberately inside the fixture rather than beside
@@ -1433,15 +1443,15 @@ static oca_result_t counting_hash(oca_hash_type_t type,
     return OCA_OK;
 }
 
-/* Hash-type values other than SHA2-256, with the code each draws: the other
- * digests the format defines are not enabled; unset and the values past them
- * are reserved. */
+/* Hash-type values no build enables, with the code each draws: the digests
+ * the format defines and this library does not implement are not enabled;
+ * unset and the values past them are reserved. */
 static const struct {
     uint8_t      type;
     oca_result_t code;
 } UNSUPPORTED_HASH_TYPES[] = {
     { 0x00u, OCA_FAIL_ALGORITHM_RESERVED },
-    { 0x02u, OCA_FAIL_ALGORITHM_NOT_ENABLED },
+    { 0x03u, OCA_FAIL_ALGORITHM_NOT_ENABLED },
     { 0x04u, OCA_FAIL_ALGORITHM_NOT_ENABLED },
     { 0x08u, OCA_FAIL_ALGORITHM_NOT_ENABLED },
     { 0x09u, OCA_FAIL_ALGORITHM_RESERVED },
@@ -1531,7 +1541,7 @@ TEST(test_manifest_hash_dirty_padding_fails)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE];
     build_minimal_manifest(buf);
-    buf[OCA_CLASSIC_OFF_MANIFEST_HASH + 32] = 0x01u; /* dirty tail */
+    buf[OCA_CLASSIC_OFF_MANIFEST_HASH + TEST_DIGEST_SIZE] = 0x01u; /* dirty tail */
     g_fx.hash_body = buf;
     oca_callbacks_t cb;
     memset(&cb, 0, sizeof(cb));
@@ -1701,8 +1711,8 @@ static oca_result_t decrypt_no_secret(const oca_decrypt_input_t *in,
  * chain fields. The two lengths must agree: for an encrypted payload they
  * describe the same stored ciphertext. */
 static void build_encrypted_bundle_len(uint8_t *buf, size_t ct_len,
-                                       const uint8_t payload_hash[32],
-                                       const uint8_t chain[32])
+                                       const uint8_t payload_hash[TEST_DIGEST_SIZE],
+                                       const uint8_t chain[TEST_DIGEST_SIZE])
 {
     memset(buf, 0, OCA_CLASSIC_BODY_SIZE + ct_len);
     build_minimal_manifest(buf);
@@ -1711,14 +1721,14 @@ static void build_encrypted_bundle_len(uint8_t *buf, size_t ct_len,
     buf[OCA_OFF_ENCRYPTION_SHARED_SECRET_SELECT] = 0x01u;            /* the first slot */
     toc_put_u64(buf + OCA_OFF_PAYLOAD_HASHED_LENGTH, ct_len);
     toc_put_u64(buf + OCA_OFF_PAYLOAD_LENGTH, ct_len);
-    memcpy(buf + OCA_OFF_PAYLOAD_HASH, payload_hash, 32);
-    memcpy(buf + OCA_OFF_PAYLOAD_HASH_CHAIN, chain, 32);
+    memcpy(buf + OCA_OFF_PAYLOAD_HASH, payload_hash, TEST_DIGEST_SIZE);
+    memcpy(buf + OCA_OFF_PAYLOAD_HASH_CHAIN, chain, TEST_DIGEST_SIZE);
     memset(buf + OCA_CLASSIC_BODY_SIZE, 0xABu, ct_len);          /* ciphertext */
 }
 
 static void build_encrypted_bundle(uint8_t *buf,
-                                   const uint8_t payload_hash[32],
-                                   const uint8_t chain[32])
+                                   const uint8_t payload_hash[TEST_DIGEST_SIZE],
+                                   const uint8_t chain[TEST_DIGEST_SIZE])
 {
     build_encrypted_bundle_len(buf, ENC_CT_LEN, payload_hash, chain);
 }
@@ -1824,7 +1834,7 @@ static void payload_hash_ctx_init(const uint8_t *ciphertext,
     g_fx.ciphertext = ciphertext;
     g_fx.ciphertext_len = ENC_CT_LEN;
     g_fx.return_ct_digest = match;
-    memset(g_fx.ct_digest, digest_byte, 32);
+    memset(g_fx.ct_digest, digest_byte, sizeof g_fx.ct_digest);
 }
 
 /* A manifest with the encrypted bit clear AND payload_length == 0 declares no
@@ -1839,8 +1849,8 @@ TEST(test_payload_no_payload_declared_is_noop)
 TEST(test_payload_hash_mismatch_before_decrypt)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x11, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x11, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
 
     payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, false, 0x00);
@@ -1855,8 +1865,8 @@ TEST(test_payload_hash_mismatch_before_decrypt)
 TEST(test_payload_null_decrypt_callback_unavailable)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
 
     payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
@@ -1872,8 +1882,8 @@ TEST(test_payload_null_decrypt_callback_unavailable)
 TEST(test_payload_without_a_hash_callback_is_unavailable)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
     payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
 
@@ -1891,8 +1901,8 @@ TEST(test_payload_without_a_hash_callback_is_unavailable)
 TEST(test_payload_decrypt_failure)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
 
     payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
@@ -1936,8 +1946,8 @@ static oca_result_t decrypt_capturing(const oca_decrypt_input_t *in,
 TEST(test_decrypt_receives_cipher_and_selector_as_named_fields)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
     buf[OCA_OFF_ENCRYPTION_TYPE] = OCA_ENCRYPTION_TYPE_AES_256_CBC;
     buf[OCA_OFF_ENCRYPTION_SHARED_SECRET_SELECT] = 0x03u;   /* 1-based slot 3 */
@@ -2015,8 +2025,8 @@ TEST(test_decrypt_input_holds_only_algorithms_the_build_enables)
                             / sizeof g_payload_algorithm_rewrites[0]; ++i) {
         const payload_algorithm_rewrite_t *w = &g_payload_algorithm_rewrites[i];
         uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-        uint8_t ph[32]; memset(ph, 0x5A, 32);
-        uint8_t chain[32]; memset(chain, 0, 32);
+        uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+        uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
         build_encrypted_bundle(buf, ph, chain);
         build_plaintext_toc();
         payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
@@ -2041,8 +2051,8 @@ TEST(test_decrypt_input_holds_only_algorithms_the_build_enables)
 TEST(test_decrypt_descriptor_points_derivation_inputs_at_the_manifest)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
     build_plaintext_toc();
 
@@ -2083,8 +2093,8 @@ TEST(test_result_string_covers_the_no_provisioned_secret_code)
 TEST(test_no_provisioned_secret_reaches_the_caller)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
 
     payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
@@ -2099,8 +2109,8 @@ TEST(test_no_provisioned_secret_reaches_the_caller)
 TEST(test_payload_chain_mismatch)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0x01, 32);  /* recompute yields all-zero */
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0x01, sizeof chain);  /* recompute yields all-zero */
     build_encrypted_bundle(buf, ph, chain);
     build_plaintext_toc();
 
@@ -2115,8 +2125,8 @@ TEST(test_payload_chain_mismatch)
 TEST(test_payload_happy_path)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);  /* recompute yields all-zero → match */
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);  /* recompute yields all-zero → match */
     build_encrypted_bundle(buf, ph, chain);
     build_plaintext_toc();
 
@@ -2203,8 +2213,8 @@ static oca_result_t run_struct_payload_toc_len(const uint8_t *pt, size_t pt_len,
     toc_put_u64(plain + OCA_TOC_OFF_PAYLOAD_LENGTH, toc_len);
 
     size_t ct_len = (pt_len / OCA_AES_BLOCK_SIZE + 1u) * OCA_AES_BLOCK_SIZE;
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle_len(buf, ct_len, ph, chain);
 
     payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
@@ -2406,8 +2416,8 @@ TEST(test_payload_toc_entry_hash_padding_ignored)
     toc_set_header(pt, 1u);
     toc_set_entry(pt, 0u, OCA_TOC_HEADER_SIZE + OCA_TOC_ENTRY_SIZE, 8u);
     uint8_t *entry = pt + OCA_TOC_HEADER_SIZE;
-    memset(entry + OCA_TOC_ENTRY_OFF_HASH + SHA2_256_DIGEST_SIZE, 0xA5u,
-           OCA_LEN_HASH_FIELD - SHA2_256_DIGEST_SIZE);
+    memset(entry + OCA_TOC_ENTRY_OFF_HASH + TEST_DIGEST_SIZE, 0xA5u,
+           OCA_LEN_HASH_FIELD - TEST_DIGEST_SIZE);
     ASSERT_EQ_INT(run_struct_payload(pt, sizeof pt), OCA_OK);
 }
 
@@ -2468,9 +2478,9 @@ TEST(test_payload_digest_fields_must_be_zero_past_the_digest)
         size_t       off;
         oca_result_t want;
     } fields[] = {
-        { OCA_OFF_PAYLOAD_HASH + 32u, OCA_FAIL_PAYLOAD_HASH },
+        { OCA_OFF_PAYLOAD_HASH + TEST_DIGEST_SIZE, OCA_FAIL_PAYLOAD_HASH },
         { OCA_OFF_PAYLOAD_HASH + OCA_LEN_HASH_FIELD - 1u, OCA_FAIL_PAYLOAD_HASH },
-        { OCA_OFF_PAYLOAD_HASH_CHAIN + 32u, OCA_FAIL_PAYLOAD_HASH_CHAIN },
+        { OCA_OFF_PAYLOAD_HASH_CHAIN + TEST_DIGEST_SIZE, OCA_FAIL_PAYLOAD_HASH_CHAIN },
         { OCA_OFF_PAYLOAD_HASH_CHAIN + OCA_LEN_HASH_FIELD - 1u, OCA_FAIL_PAYLOAD_HASH_CHAIN },
     };
     for (size_t i = 0u; i < sizeof fields / sizeof fields[0]; ++i) {
@@ -2489,14 +2499,14 @@ TEST(test_payload_digest_fields_must_be_zero_past_the_digest)
  * compared over fewer bytes. The shipped table cannot hold such a row, so in
  * the shipped build this checks each site accepts the sound one;
  * tests/test_oca_hash_row_size.py builds it against a copy of the library
- * whose SHA2-256 row is rewritten to another size, and requires it to pass
+ * with that hash's row rewritten to another size, and requires it to pass
  * there too. */
 TEST(test_every_digest_site_holds_the_hash_row_to_its_type)
 {
     oca_result_t status;
-    const oca_hash_algorithm_t *sha2_256 = oca_hash_algorithm(0x01u, &status);
-    ASSERT_TRUE(sha2_256 != NULL);
-    const int sound = sha2_256->digest_size == 32u;
+    const oca_hash_algorithm_t *row = oca_hash_algorithm(TEST_HASH_TYPE, &status);
+    ASSERT_TRUE(row != NULL);
+    const int sound = row->digest_size == TEST_DIGEST_SIZE;
 
     uint8_t body[OCA_CLASSIC_BODY_SIZE];
     build_minimal_manifest(body);
@@ -2514,8 +2524,8 @@ TEST(test_every_digest_site_holds_the_hash_row_to_its_type)
 
     if (CFG_AES_128) {
         uint8_t encrypted[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-        uint8_t ph[32]; memset(ph, 0x5A, 32);
-        uint8_t chain[32]; memset(chain, 0, 32);
+        uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+        uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
         build_encrypted_bundle(encrypted, ph, chain);
         build_plaintext_toc();
         payload_hash_ctx_init(encrypted + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
@@ -2612,8 +2622,8 @@ TEST(test_encrypted_payload_refuses_unsupported_algorithms_before_hashing)
     static const uint8_t sources_not_enabled[] = { 0x2u };
     static const uint8_t sources_reserved[] = { 0x0u, 0x3u, 0x4u, 0x7u };
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x11, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x11, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
 
     build_encrypted_bundle(buf, ph, chain);
     ASSERT_EQ_INT(check_encrypted_algorithms(buf, sizeof buf), OCA_FAIL_PAYLOAD_HASH);
@@ -2731,8 +2741,8 @@ TEST(test_a_cipher_the_build_leaves_off_is_refused_before_hashing)
         return;
     }
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x11, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x11, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     for (size_t i = 0u; i < sizeof ciphers / sizeof ciphers[0]; ++i) {
         build_encrypted_bundle(buf, ph, chain);
         buf[OCA_OFF_ENCRYPTION_TYPE] = ciphers[i].type;
@@ -2790,8 +2800,8 @@ TEST(test_cleartext_payload_judges_only_its_hash_type)
 TEST(test_encrypted_plaintext_reported_after_success)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
     build_plaintext_toc();
 
@@ -2891,8 +2901,8 @@ TEST(test_no_report_when_the_toc_is_malformed)
 TEST(test_no_report_when_the_hash_chain_mismatches)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0x01, 32);   /* recompute yields all-zero */
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0x01, sizeof chain);   /* recompute yields all-zero */
     build_encrypted_bundle(buf, ph, chain);
     build_plaintext_toc();
 
@@ -3118,8 +3128,8 @@ TEST(test_payload_region_locates_cleartext_payload)
 TEST(test_payload_region_flags_encrypted_and_sizes_by_ciphertext)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
 
     const uint8_t *pl = 0;
@@ -3490,7 +3500,7 @@ TEST(test_toc_image_at_never_returns_out_of_range_bytes)
  * TOC1_PT_SIZE is itself a whole number of AES blocks. */
 #define INPLACE_CT_LEN (TOC1_PT_SIZE + OCA_AES_BLOCK_SIZE)
 
-static void build_inplace_bundle(uint8_t *buf, const uint8_t payload_hash[32])
+static void build_inplace_bundle(uint8_t *buf, const uint8_t payload_hash[TEST_DIGEST_SIZE])
 {
     memset(buf, 0, OCA_CLASSIC_BODY_SIZE + INPLACE_CT_LEN);
     build_minimal_manifest(buf);
@@ -3499,7 +3509,7 @@ static void build_inplace_bundle(uint8_t *buf, const uint8_t payload_hash[32])
     buf[OCA_OFF_ENCRYPTION_SHARED_SECRET_SELECT] = 0x01u;
     toc_put_u64(buf + OCA_OFF_PAYLOAD_HASHED_LENGTH, INPLACE_CT_LEN);
     toc_put_u64(buf + OCA_OFF_PAYLOAD_LENGTH, INPLACE_CT_LEN);
-    memcpy(buf + OCA_OFF_PAYLOAD_HASH, payload_hash, 32);
+    memcpy(buf + OCA_OFF_PAYLOAD_HASH, payload_hash, TEST_DIGEST_SIZE);
     /* payload_hash_chain stays all-zero — what the stub hash recomputes. */
     memset(buf + OCA_CLASSIC_BODY_SIZE, 0xABu, INPLACE_CT_LEN);      /* ciphertext */
 }
@@ -3527,7 +3537,7 @@ static void inplace_cb(oca_callbacks_t *cb,
     g_fx.ciphertext = ciphertext;
     g_fx.ciphertext_len = INPLACE_CT_LEN;
     g_fx.return_ct_digest = true;
-    memset(g_fx.ct_digest, 0x5A, 32);
+    memset(g_fx.ct_digest, 0x5A, sizeof g_fx.ct_digest);
     memset(cb, 0, sizeof(*cb));
     cb->hash = payload_hash_stub;
     cb->decrypt_payload = decrypt_over_ciphertext;
@@ -3536,7 +3546,7 @@ static void inplace_cb(oca_callbacks_t *cb,
 TEST(test_decrypt_in_place_validates)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + INPLACE_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
     build_inplace_bundle(buf, ph);
 
     oca_callbacks_t cb;
@@ -3558,7 +3568,7 @@ TEST(test_decrypt_in_place_leaves_manifest_body_untouched)
      * live in the manifest body, which the payload overwrite must not reach. */
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + INPLACE_CT_LEN];
     uint8_t pristine[OCA_CLASSIC_BODY_SIZE];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
     build_inplace_bundle(buf, ph);
     memcpy(pristine, buf, OCA_CLASSIC_BODY_SIZE);
 
@@ -3574,7 +3584,7 @@ TEST(test_toc_accessors_work_on_in_place_plaintext)
     /* The whole boot-ROM flow on one buffer: validate, then read the TOC out of
      * the buffer the ciphertext was decrypted into. */
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + INPLACE_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
     build_inplace_bundle(buf, ph);
 
     oca_callbacks_t cb;
@@ -4464,16 +4474,16 @@ TEST(test_the_hash_callback_is_asked_for_the_named_digest)
     g_hash_type = 0u;
     g_hash_len = 0u;
     (void)oca_check_manifest_hash(buf, &cb);
-    ASSERT_EQ_INT(g_hash_type, OCA_HASH_TYPE_SHA2_256);
-    ASSERT_EQ_INT(g_hash_len, 32);
+    ASSERT_EQ_INT(g_hash_type, TEST_HASH_TYPE);
+    ASSERT_EQ_INT(g_hash_len, TEST_DIGEST_SIZE);
 
     uint8_t bundle[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
     build_cleartext_bundle(bundle);
     g_hash_type = 0u;
     g_hash_len = 0u;
     (void)oca_check_payload(bundle, sizeof bundle, &cb, &g_authenticated, NULL);
-    ASSERT_EQ_INT(g_hash_type, OCA_HASH_TYPE_SHA2_256);
-    ASSERT_EQ_INT(g_hash_len, 32);
+    ASSERT_EQ_INT(g_hash_type, TEST_HASH_TYPE);
+    ASSERT_EQ_INT(g_hash_len, TEST_DIGEST_SIZE);
 }
 
 /* Every oca_hash_type_t value resolves to exactly one outcome, checked against
@@ -4489,12 +4499,15 @@ TEST(test_every_hash_type_resolves_against_the_format_and_the_build)
             ASSERT_TRUE(row->digest_size >= 1u
                         && row->digest_size <= OCA_HASH_MAX_DIGEST_SIZE);
         }
-        if (type == 0x01u) {
+        if (type == 0x01u && CFG_SHA2_256) {
             ASSERT_EQ_INT(status, OCA_OK);
             ASSERT_TRUE(row != NULL && row->digest_size == 32u);
+        } else if (type == 0x02u && CFG_SHA2_384) {
+            ASSERT_EQ_INT(status, OCA_OK);
+            ASSERT_TRUE(row != NULL && row->digest_size == 48u);
         } else {
             ASSERT_TRUE(row == NULL);
-            ASSERT_EQ_INT(status, (type >= 0x02u && type <= 0x08u)
+            ASSERT_EQ_INT(status, (type >= 0x01u && type <= 0x08u)
                                   ? OCA_FAIL_ALGORITHM_NOT_ENABLED
                                   : OCA_FAIL_ALGORITHM_RESERVED);
         }
@@ -4509,7 +4522,8 @@ TEST(test_every_hash_type_resolves_against_the_format_and_the_build)
 TEST(test_a_hash_row_is_used_only_at_its_types_digest_size)
 {
     oca_result_t status;
-    ASSERT_EQ_INT(oca_hash_digest_size(oca_hash_algorithm(0x01u, &status)), 32);
+    ASSERT_EQ_INT(oca_hash_digest_size(oca_hash_algorithm(TEST_HASH_TYPE, &status)),
+                  TEST_DIGEST_SIZE);
     ASSERT_EQ_INT(oca_hash_digest_size(NULL), 0);
 
     static const struct {
@@ -4525,15 +4539,173 @@ TEST(test_a_hash_row_is_used_only_at_its_types_digest_size)
         { { 0x01u, 33u }, 0u },
         { { 0x01u, 64u }, 0u },
         { { 0x04u, 48u }, 0u },
+        { { 0x02u, 48u }, 48u },   /* SHA2-384 */
+        { { 0x05u, 48u }, 48u },   /* SHA3-384 */
         { { 0x02u, 32u }, 0u },    /* SHA2-384 at another type's size */
-        { { 0x02u, 48u }, 0u },    /* SHA2-384: wider than the buffers */
-        { { 0x03u, 64u }, 0u },    /* SHA2-512: likewise */
+        { { 0x02u, 47u }, 0u },
+        { { 0x02u, 49u }, 0u },
+        { { 0x03u, 64u }, 0u },    /* SHA2-512: wider than the buffers */
         { { 0x08u, 64u }, 0u },    /* SHAKE256-512: likewise */
         { { 0x00u, 32u }, 0u },    /* unset */
         { { 0x09u, 32u }, 0u },    /* reserved */
     };
     for (size_t i = 0u; i < sizeof rows / sizeof rows[0]; ++i) {
         ASSERT_EQ_INT(oca_hash_digest_size(&rows[i].row), rows[i].want);
+    }
+}
+
+/* Each hash this library implements, its digest size, and whether this build
+ * enables it. */
+static const struct {
+    oca_hash_type_t type;
+    size_t          digest_size;
+    int             enabled;
+} IMPLEMENTED_HASHES[] = {
+    { OCA_HASH_TYPE_SHA2_256, 32u, CFG_SHA2_256 },
+    { OCA_HASH_TYPE_SHA2_384, 48u, CFG_SHA2_384 },
+};
+static const size_t IMPLEMENTED_HASH_COUNT =
+    sizeof IMPLEMENTED_HASHES / sizeof IMPLEMENTED_HASHES[0];
+
+/* The digest pattern_hash() gives every message: a different value in each
+ * byte, so a comparison that stops short of the digest's end is caught. */
+static void pattern_digest(uint8_t *out, size_t digest_len)
+{
+    for (size_t i = 0u; i < digest_len; ++i) {
+        out[i] = (uint8_t)(0xC0u + i);
+    }
+}
+
+static oca_result_t pattern_hash(oca_hash_type_t type,
+                                 const uint8_t *msg, size_t msg_len,
+                                 uint8_t *out, size_t digest_len)
+{
+    (void)msg; (void)msg_len;
+    g_hash_calls++;
+    g_hash_type = type;
+    g_hash_len = digest_len;
+    pattern_digest(out, digest_len);
+    return OCA_OK;
+}
+
+/* manifest_hash is compared over the whole digest of the hash the manifest
+ * names, and the field must be zero past it. The last sixteen bytes of a
+ * SHA2-384 digest are the ones a comparison sized for SHA2-256 would miss. A
+ * hash the build leaves off is refused before anything is hashed. */
+TEST(test_manifest_hash_covers_the_whole_digest_of_each_hash)
+{
+    oca_callbacks_t cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.hash = pattern_hash;
+
+    for (size_t h = 0u; h < IMPLEMENTED_HASH_COUNT; ++h) {
+        const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+        uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+        build_minimal_manifest(buf);
+        buf[OCA_OFF_MANIFEST_HASH_TYPE] = (uint8_t)IMPLEMENTED_HASHES[h].type;
+        uint8_t *field = buf + OCA_CLASSIC_OFF_MANIFEST_HASH;
+        pattern_digest(field, size);
+
+        g_hash_calls = 0;
+        if (!IMPLEMENTED_HASHES[h].enabled) {
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_FAIL_ALGORITHM_NOT_ENABLED);
+            ASSERT_EQ_INT(g_hash_calls, 0);
+            continue;
+        }
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+        ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[h].type);
+        ASSERT_EQ_INT(g_hash_len, size);
+
+        for (size_t i = 0u; i < size; ++i) {
+            field[i] ^= 0x01u;
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_FAIL_MANIFEST_HASH);
+            field[i] ^= 0x01u;
+        }
+        for (size_t i = size; i < OCA_LEN_HASH_FIELD; ++i) {
+            field[i] = 0x01u;
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_FAIL_MANIFEST_HASH);
+            field[i] = 0x00u;
+        }
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+    }
+}
+
+/* The same for a payload: payload_hash, the hash chain and an image's entry
+ * hash are each compared over the whole digest of the hash payload_hash_type
+ * names. */
+TEST(test_payload_hashes_cover_the_whole_digest_of_each_hash)
+{
+    oca_callbacks_t cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.hash = pattern_hash;
+
+    for (size_t h = 0u; h < IMPLEMENTED_HASH_COUNT; ++h) {
+        const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+        uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+        build_cleartext_bundle(buf);
+        buf[OCA_OFF_PAYLOAD_HASH_TYPE] = (uint8_t)IMPLEMENTED_HASHES[h].type;
+        const struct { uint8_t *field; oca_result_t refusal; } fields[] = {
+            { buf + OCA_OFF_PAYLOAD_HASH, OCA_FAIL_PAYLOAD_HASH },
+            { buf + OCA_OFF_PAYLOAD_HASH_CHAIN, OCA_FAIL_PAYLOAD_HASH_CHAIN },
+            { buf + OCA_CLASSIC_BODY_SIZE + OCA_TOC_HEADER_SIZE + OCA_TOC_ENTRY_OFF_HASH,
+              OCA_FAIL_PAYLOAD_ENTRY_HASH },
+        };
+        const size_t field_count = sizeof fields / sizeof fields[0];
+        for (size_t f = 0u; f < field_count; ++f) {
+            pattern_digest(fields[f].field, size);
+        }
+
+        g_hash_calls = 0;
+        if (!IMPLEMENTED_HASHES[h].enabled) {
+            ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL),
+                          OCA_FAIL_ALGORITHM_NOT_ENABLED);
+            ASSERT_EQ_INT(g_hash_calls, 0);
+            continue;
+        }
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+        ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[h].type);
+        ASSERT_EQ_INT(g_hash_len, size);
+
+        for (size_t f = 0u; f < field_count; ++f) {
+            for (size_t i = 0u; i < size; ++i) {
+                fields[f].field[i] ^= 0x01u;
+                ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL),
+                              fields[f].refusal);
+                fields[f].field[i] ^= 0x01u;
+            }
+        }
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+    }
+}
+
+/* The library holds a manifest to no rule between its two hash types: each
+ * field is judged by its own type, and the callback is asked for each at its
+ * own size. A producer that wants one hash throughout writes one. */
+TEST(test_the_manifest_and_payload_hash_types_are_judged_separately)
+{
+    oca_callbacks_t cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.hash = pattern_hash;
+
+    for (size_t m = 0u; m < IMPLEMENTED_HASH_COUNT; ++m) {
+        const size_t p = (m + 1u) % IMPLEMENTED_HASH_COUNT;
+        uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+        build_cleartext_bundle(buf);
+        buf[OCA_OFF_MANIFEST_HASH_TYPE] = (uint8_t)IMPLEMENTED_HASHES[m].type;
+        buf[OCA_OFF_PAYLOAD_HASH_TYPE] = (uint8_t)IMPLEMENTED_HASHES[p].type;
+        pattern_digest(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, IMPLEMENTED_HASHES[m].digest_size);
+        pattern_digest(buf + OCA_OFF_PAYLOAD_HASH, IMPLEMENTED_HASHES[p].digest_size);
+        pattern_digest(buf + OCA_OFF_PAYLOAD_HASH_CHAIN, IMPLEMENTED_HASHES[p].digest_size);
+        pattern_digest(buf + OCA_CLASSIC_BODY_SIZE + OCA_TOC_HEADER_SIZE
+                       + OCA_TOC_ENTRY_OFF_HASH, IMPLEMENTED_HASHES[p].digest_size);
+
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+        ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[m].type);
+        ASSERT_EQ_INT(g_hash_len, IMPLEMENTED_HASHES[m].digest_size);
+
+        ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &g_authenticated, NULL), OCA_OK);
+        ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[p].type);
+        ASSERT_EQ_INT(g_hash_len, IMPLEMENTED_HASHES[p].digest_size);
     }
 }
 
@@ -4739,8 +4911,8 @@ TEST(test_both_enforcement_points_report_the_same_reason)
 TEST(test_encrypted_payload_accepted_when_authenticated)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32];    memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
     build_plaintext_toc();
 
@@ -9230,6 +9402,10 @@ int main(int argc, char **argv)
     RUN_TEST_IF(CFG_CLASSIC, test_the_hash_callback_is_asked_for_the_named_digest);
     RUN_TEST(test_every_hash_type_resolves_against_the_format_and_the_build);
     RUN_TEST(test_a_hash_row_is_used_only_at_its_types_digest_size);
+    RUN_TEST_IF(CFG_CLASSIC, test_manifest_hash_covers_the_whole_digest_of_each_hash);
+    RUN_TEST_IF(CFG_CLASSIC, test_payload_hashes_cover_the_whole_digest_of_each_hash);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SHA2_256 && CFG_SHA2_384,
+                test_the_manifest_and_payload_hash_types_are_judged_separately);
     RUN_TEST(test_the_library_reports_its_portfolio);
     RUN_TEST(test_the_library_reports_its_version);
     RUN_TEST(test_result_string_covers_the_algorithm_codes);
