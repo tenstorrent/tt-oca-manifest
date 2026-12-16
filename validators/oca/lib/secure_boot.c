@@ -358,11 +358,9 @@ uint32_t oca_authentication_missing(const oca_validation_context_t *ctx)
     missing |= record->secure_boot_posture_met ^ OCA_SECURE_TRUE;
     /* The mask is zero only for an exact OCA_SECURE_FALSE, so a corrupted
      * enforcement word still requires the class's key word. */
-    missing |= oca_mask_if_nonzero(record->secure_boot_enforce_classic
-                                   ^ OCA_SECURE_FALSE)
+    missing |= oca_ones_unless_false(record->secure_boot_enforce_classic)
                & (record->secure_boot_key_authorized_classic ^ OCA_SECURE_TRUE);
-    missing |= oca_mask_if_nonzero(record->secure_boot_enforce_pqc
-                                   ^ OCA_SECURE_FALSE)
+    missing |= oca_ones_unless_false(record->secure_boot_enforce_pqc)
                & (record->secure_boot_key_authorized_pqc ^ OCA_SECURE_TRUE);
     return missing;
 }
@@ -384,8 +382,7 @@ static uint32_t missing_when_required(
     const oca_validation_context_t *ctx,
     const volatile oca_secure_bool_t *required)
 {
-    return oca_authentication_missing(ctx)
-           & oca_mask_if_nonzero(*required ^ OCA_SECURE_FALSE);
+    return oca_authentication_missing(ctx) & oca_ones_unless_false(*required);
 }
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
@@ -458,11 +455,10 @@ oca_secure_bool_t oca_validation_verdict(const oca_validation_context_t *ctx)
 #else
     /* The mask is zero only for an exact OCA_SECURE_FALSE, so a corrupted
      * determination still requires the authentication words. */
-    missing |= oca_mask_if_nonzero(record->secure_boot_enabled
-                                   ^ OCA_SECURE_FALSE)
+    missing |= oca_ones_unless_false(record->secure_boot_enabled)
                & oca_authentication_missing(ctx);
 #endif
-    return (oca_secure_bool_t)(OCA_SECURE_TRUE ^ missing);
+    return oca_vouching_from_results(missing);
 }
 
 #if OCA_CFG_SECURE_BOOT_DISABLED

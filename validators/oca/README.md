@@ -241,6 +241,11 @@ refuse, and the decryption callback must still not be called. The posture
 check and the digest comparison each work their decision out a second time,
 from the values themselves and with no branch, and record that as well.
 
+The payload stage takes its result from its record twice: it refuses on a
+branch, and then works the result out with no branch. Two cases take out one
+of the two along with a refusal's return, and the stage must still refuse on
+what remains.
+
 For each of these the test also builds a library without the protection and
 requires the unit test to fail, so a unit test that stopped exercising a
 refusal is caught. The test edits the source, so it models a branch that is

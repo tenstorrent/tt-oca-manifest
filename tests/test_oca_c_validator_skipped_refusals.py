@@ -29,6 +29,11 @@ out from that result is wrong with it. The posture check and the payload
 stage therefore work those decisions out a second time, from the values
 themselves and with no branch, and record that too.
 
+A stage that ends on its record refuses twice: on a branch, and then with a
+result worked out from the record with no branch. The branch covers an
+instruction lost from the arithmetic, and the arithmetic covers a skipped
+branch. Two cases here take out one of the two along with a refusal's return.
+
 Each test here takes the return out of one refusal in a copy of the library,
 or takes one branch whatever the manifest and the device say. It builds the C
 unit tests against the copy, and requires the unit test that holds the outcome
@@ -101,7 +106,7 @@ VERDICT_FROM_RESULT = Protection(
     "crypto_dispatch.c", "oca_verdict_from_result(verification)",
     "((void)verification, OCA_VERDICT_VERIFIED)")
 AUTHORIZATION_FROM_RESULT = Protection(
-    "authorization.c", "oca_vouching_from_results(authorization)",
+    "authorization.c", "oca_vouching_from_results(oca_refusal_bits(authorization))",
     "((void)authorization, OCA_SECURE_TRUE)")
 POSTURE_FROM_RESULTS = Protection(
     "signature_posture.c", "oca_vouching_from_results(refusals)",
@@ -145,9 +150,21 @@ PAYLOAD_WORD_FROM_RECORD = Protection(
     "payload.c", "ctx->payload_verified = oca_vouching_from_results(mismatch);",
     "ctx->payload_verified = OCA_SECURE_TRUE;")
 PAYLOAD_RESULT_FROM_RECORD = Protection(
-    "payload.c", "oca_refusal_unless_zero(mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);",
+    "payload.c", "oca_result_from_record(&mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);",
     "((void)mismatch, OCA_OK);")
 PAYLOAD_RECORD = (PAYLOAD_WORD_FROM_RECORD, PAYLOAD_RESULT_FROM_RECORD)
+
+# A result taken from a record is refused on a branch and then worked out
+# with no branch. A library without one of the two has only the other.
+RECORD_REFUSED_ON_A_BRANCH = Protection(
+    "oca_verdict.h",
+    "    if (*record != 0u) {\n"
+    "        return refusal;\n"
+    "    }\n",
+    "")
+RECORD_RESULT_WORKED_OUT = Protection(
+    "oca_verdict.h", "return oca_refusal_unless_zero(*record, refusal);",
+    "return ((void)record, (void)refusal, OCA_OK);")
 
 # The stage tests its record again before it calls the decryption callback,
 # where a library without the protection calls it with whatever reached that
@@ -189,6 +206,8 @@ class Refusal:
     statement there to compile. The refusal of a signature type that names no
     class needs one for another reason: the check goes on to shift by the
     class's bit, and C does not define a shift by the -1 it holds there.
+    `also_lost` are protections that are gone as well in both tests, as a
+    second fault leaves them: the outcome must hold on what remains.
     """
     name: str
     source: str
@@ -198,6 +217,7 @@ class Refusal:
     refusal: str = RETURNS_ITS_RESULT
     reach: int = 160
     in_its_place: str = ""
+    also_lost: tuple[Protection, ...] = ()
 
 
 REFUSALS = [
@@ -275,6 +295,14 @@ REFUSALS = [
     Refusal("checks of a declared payload, in the payload stage", "payload.c",
             "declared_span, cb, &found, &record);",
             PAYLOAD_CHECKS_HELD_BY, PAYLOAD_RECORD),
+    Refusal("checks of a declared payload, and the branch on the stage's record", "payload.c",
+            "declared_span, cb, &found, &record);",
+            PAYLOAD_CHECKS_HELD_BY, (RECORD_RESULT_WORKED_OUT,),
+            also_lost=(RECORD_REFUSED_ON_A_BRANCH,)),
+    Refusal("checks of a declared payload, and the result worked out from the stage's record",
+            "payload.c", "declared_span, cb, &found, &record);",
+            PAYLOAD_CHECKS_HELD_BY, (RECORD_REFUSED_ON_A_BRANCH,),
+            also_lost=(RECORD_RESULT_WORKED_OUT,)),
     Refusal("encryption rule, before decryption", "payload.c",
             "status = oca_check_payload_encryption_policy(body, cb, ctx);",
             NEVER_DECRYPTED_HELD_BY, (RECORD_TESTED_BEFORE_DECRYPTION,)),
@@ -411,6 +439,13 @@ def without_its_protection(text: str, protection: Protection) -> str:
     return text.replace(protection.present, protection.absent)
 
 
+def without_these(validator_dir, protections: tuple[Protection, ...]) -> None:
+    """Take each protection out of the library at validator_dir."""
+    for protection in protections:
+        unprotected = validator_dir / "lib" / protection.source
+        unprotected.write_text(without_its_protection(unprotected.read_text(), protection))
+
+
 def copy_of_the_validator(directory):
     """The validator's Makefile, library and unit tests, copied to directory."""
     require_tools("make", C_COMPILER[0])
@@ -442,6 +477,7 @@ def test_a_refusal_that_does_not_return_is_not_vouched_for(tmp_path, refusal):
     validator = copy_of_the_validator(tmp_path / "validator")
     source = validator / "lib" / refusal.source
     source.write_text(without_its_return(source.read_text(), refusal))
+    without_these(validator, refusal.also_lost)
 
     assert unit_test_outcomes(validator)[refusal.held_by] == "PASS"
 
@@ -456,9 +492,7 @@ def test_the_unit_tests_fail_a_library_without_the_protection(tmp_path, refusal)
     validator = copy_of_the_validator(tmp_path / "validator")
     source = validator / "lib" / refusal.source
     source.write_text(without_its_return(source.read_text(), refusal))
-    for protection in refusal.protections:
-        unprotected = validator / "lib" / protection.source
-        unprotected.write_text(without_its_protection(unprotected.read_text(), protection))
+    without_these(validator, refusal.also_lost + refusal.protections)
 
     assert unit_test_outcomes(validator)[refusal.held_by] == "FAIL"
 
@@ -483,9 +517,7 @@ def test_the_unit_tests_fail_a_library_that_trusts_a_forced_branch(tmp_path, dec
     validator = copy_of_the_validator(tmp_path / "validator")
     source = validator / "lib" / decision.source
     source.write_text(with_the_branch_taken(source.read_text(), decision))
-    for protection in decision.protections:
-        unprotected = validator / "lib" / protection.source
-        unprotected.write_text(without_its_protection(unprotected.read_text(), protection))
+    without_these(validator, decision.protections)
 
     assert unit_test_outcomes(validator)[decision.held_by] == "FAIL"
 

@@ -149,7 +149,7 @@ oca_result_t oca_check_root_key_authorized(const uint8_t *body,
             return authorization;
         }
         ctx->secure_boot_key_authorized_classic =
-            oca_vouching_from_results(authorization);
+            oca_vouching_from_results(oca_refusal_bits(authorization));
     }
     if (ctx->secure_boot_enforce_pqc != OCA_SECURE_FALSE) {
         /* A non-PQC body has no PQC key to authorize. The determination never
@@ -165,7 +165,7 @@ oca_result_t oca_check_root_key_authorized(const uint8_t *body,
             return authorization;
         }
         ctx->secure_boot_key_authorized_pqc =
-            oca_vouching_from_results(authorization);
+            oca_vouching_from_results(oca_refusal_bits(authorization));
     }
     return OCA_OK;
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */

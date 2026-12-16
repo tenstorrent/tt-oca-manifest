@@ -78,6 +78,8 @@ SECURE_BOOT_ONLY = {
     "oca_secure_boot_confirm_classes", "check_encrypted_payload",
     "read_class_revoke", "oca_secure_boot_confirm_skips", "oca_skip_evidence_mismatch",
     "class_is_due", "oca_authentication_missing",
+    "oca_verdict_from_result", "oca_ones_if_true", "oca_ones_if_false",
+    "oca_ones_unless_false", "oca_bits_differ",
 }
 
 # What works out the payload stage's result and the verdict of a validation.
@@ -85,8 +87,9 @@ SECURE_BOOT_ONLY = {
 # cleartext payload.
 IN_EVERY_BUILD = {
     "oca_validation_verdict", "payload_declared", "check_declared_payload",
-    "oca_verdict_from_result", "oca_verdict_expected", "oca_vouching_from_results",
-    "oca_mask_if_nonzero", "oca_refusal_unless_zero",
+    "oca_verdict_from_record", "oca_verdict_expected", "oca_vouching_from_results",
+    "oca_mask_if_nonzero", "oca_refusal_unless_zero", "oca_refusal_bits",
+    "oca_result_from_record", "oca_true_if_ones",
 }
 
 # The entry points of those checks, which every build defines: a build without

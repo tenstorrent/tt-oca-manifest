@@ -185,8 +185,7 @@ static oca_result_t verify_signature_by_class(const uint8_t *body,
 static oca_secure_bool_t class_is_due(oca_secure_bool_t declared,
                                       oca_secure_bool_t skipped)
 {
-    return (oca_secure_bool_t)(OCA_SECURE_FALSE
-        ^ ((declared ^ OCA_SECURE_FALSE) & (skipped ^ OCA_SECURE_TRUE)));
+    return oca_true_if_ones(oca_ones_if_true(declared) & oca_ones_if_false(skipped));
 }
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
@@ -353,8 +352,7 @@ oca_result_t oca_check_signature(const uint8_t *body,
      * this flag. */
     uint32_t mismatch = (verdict_classic ^ oca_verdict_expected(due_classic))
                       | (verdict_pqc ^ oca_verdict_expected(due_pqc))
-                      | ((due_classic ^ OCA_SECURE_TRUE)
-                         & (due_pqc ^ OCA_SECURE_TRUE));
+                      | (oca_ones_if_false(due_classic) & oca_ones_if_false(due_pqc));
     mismatch |= oca_skip_evidence_mismatch(
         bit_classic, record->secure_boot_skip_classic, skip_confirmed_classic,
         device_revoke[OCA_CLASS_REVOKE_OFF_CLASSIC_GROUP_CODE],
@@ -363,8 +361,7 @@ oca_result_t oca_check_signature(const uint8_t *body,
         bit_pqc, record->secure_boot_skip_pqc, skip_confirmed_pqc,
         device_revoke[OCA_CLASS_REVOKE_OFF_PQC_GROUP_CODE],
         OCA_CLASS_REVOKE_PQC_GROUP_CODE);
-    ctx->secure_boot_authenticated =
-        (oca_secure_bool_t)(OCA_SECURE_TRUE ^ mismatch);
+    ctx->secure_boot_authenticated = oca_vouching_from_results(mismatch);
 
     /* Coherence check on the value just computed: a fold that did not come
      * out TRUE is a fault, and failing on it here costs an attacker a second,

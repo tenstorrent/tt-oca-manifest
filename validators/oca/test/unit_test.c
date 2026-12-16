@@ -11247,12 +11247,15 @@ TEST(test_only_ok_gives_a_verified_verdict_or_a_true_vouching)
     unsigned wrong = 0u;
 
     ASSERT_TRUE(oca_verdict_from_result(OCA_OK) == OCA_VERDICT_VERIFIED);
-    ASSERT_TRUE(oca_vouching_from_results(OCA_OK) == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_vouching_from_results(oca_refusal_bits(OCA_OK)) == OCA_SECURE_TRUE);
     for (uint32_t result = 1u; result <= 0xFFFFu; ++result) {
+        const uint32_t bits = oca_refusal_bits(result);
         wrong += (oca_verdict_from_result(result) == OCA_VERDICT_VERIFIED);
-        wrong += (oca_vouching_from_results(result) == OCA_SECURE_TRUE);
-        wrong += (oca_vouching_from_results(OCA_OK | result) == OCA_SECURE_TRUE);
-        wrong += (oca_vouching_from_results(result | OCA_FAIL_SIGNATURE) == OCA_SECURE_TRUE);
+        wrong += (oca_vouching_from_results(bits) == OCA_SECURE_TRUE);
+        wrong += (oca_vouching_from_results(oca_refusal_bits(OCA_OK) | bits)
+                  == OCA_SECURE_TRUE);
+        wrong += (oca_vouching_from_results(bits | oca_refusal_bits(OCA_FAIL_SIGNATURE))
+                  == OCA_SECURE_TRUE);
     }
     for (unsigned i = 0u; i < sizeof no_result_code / sizeof no_result_code[0]; ++i) {
         wrong += (oca_verdict_from_result(no_result_code[i]) == OCA_VERDICT_VERIFIED);
@@ -11386,6 +11389,79 @@ TEST(test_a_posture_the_device_refuses_is_never_recorded_as_met)
         ASSERT_TRUE(ctx.secure_boot_posture_met != OCA_SECURE_TRUE);
         ASSERT_TRUE(r != OCA_OK);
         ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* The helpers that hardened decisions share                          */
+/* ------------------------------------------------------------------ */
+
+/* A word that holds neither pattern must not read as either. */
+static const oca_secure_bool_t g_damaged_words[] = {
+    0u, 0xFFFFFFFFu, OCA_SECURE_TRUE ^ 1u, OCA_SECURE_FALSE ^ 0x80000000u,
+};
+
+TEST(test_a_secure_bool_becomes_a_mask_and_a_damaged_one_is_found)
+{
+    ASSERT_TRUE(oca_ones_if_true(OCA_SECURE_TRUE) == 0xFFFFFFFFu);
+    ASSERT_TRUE(oca_ones_if_true(OCA_SECURE_FALSE) == 0u);
+    ASSERT_TRUE(oca_ones_if_false(OCA_SECURE_FALSE) == 0xFFFFFFFFu);
+    ASSERT_TRUE(oca_ones_if_false(OCA_SECURE_TRUE) == 0u);
+    ASSERT_TRUE(oca_ones_unless_false(OCA_SECURE_FALSE) == 0u);
+    ASSERT_TRUE(oca_ones_unless_false(OCA_SECURE_TRUE) == 0xFFFFFFFFu);
+    ASSERT_TRUE(oca_true_if_ones(0xFFFFFFFFu) == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_true_if_ones(0u) == OCA_SECURE_FALSE);
+    ASSERT_TRUE(oca_bits_differ(0u) == 0u);
+    ASSERT_TRUE(oca_bits_differ(0xFFFFFFFFu) == 0u);
+
+    for (unsigned i = 0u; i < sizeof g_damaged_words / sizeof g_damaged_words[0]; ++i) {
+        const oca_secure_bool_t word = g_damaged_words[i];
+        /* Neither mask is all ones or zero, and the check for that finds it. */
+        ASSERT_TRUE(oca_bits_differ(oca_ones_if_true(word)) != 0u);
+        ASSERT_TRUE(oca_bits_differ(oca_ones_if_false(word)) != 0u);
+        /* Only an intact "false" lifts a requirement. */
+        ASSERT_TRUE(oca_ones_unless_false(word) == 0xFFFFFFFFu);
+        /* A mask from a damaged word gives back neither pattern. */
+        const oca_secure_bool_t back = oca_true_if_ones(oca_ones_if_true(word));
+        ASSERT_TRUE(back != OCA_SECURE_TRUE && back != OCA_SECURE_FALSE);
+    }
+}
+
+TEST(test_a_check_that_ends_on_its_record_passes_only_an_empty_one)
+{
+    static const oca_result_t results[] = {
+        OCA_FAIL_TRUNCATED, OCA_FAIL_SIGNATURE, OCA_FAIL_PAYLOAD_NOT_VERIFIED,
+    };
+    ASSERT_TRUE(oca_refusal_bits(OCA_OK) == 0u);
+    ASSERT_TRUE(oca_vouching_from_results(oca_refusal_bits(OCA_OK)) == OCA_SECURE_TRUE);
+    ASSERT_TRUE(oca_verdict_from_result(OCA_OK) == OCA_VERDICT_VERIFIED);
+
+    oca_record_t record = 0u;
+    ASSERT_EQ_INT(oca_result_from_record(&record, OCA_FAIL_PAYLOAD_NOT_VERIFIED), OCA_OK);
+    ASSERT_EQ_INT(oca_refusal_unless_zero(record, OCA_FAIL_PAYLOAD_NOT_VERIFIED), OCA_OK);
+
+    /* One refusal among passes stays in the record, whatever follows it. */
+    for (unsigned i = 0u; i < sizeof results / sizeof results[0]; ++i) {
+        ASSERT_TRUE(oca_refusal_bits(results[i]) != 0u);
+        ASSERT_TRUE(oca_vouching_from_results(oca_refusal_bits(results[i]))
+                    != OCA_SECURE_TRUE);
+        ASSERT_TRUE(oca_verdict_from_result(results[i]) != OCA_VERDICT_VERIFIED);
+        record = 0u;
+        record |= oca_refusal_bits(OCA_OK);
+        record |= oca_refusal_bits(results[i]);
+        record |= oca_refusal_bits(OCA_OK);
+        ASSERT_EQ_INT(oca_result_from_record(&record, OCA_FAIL_PAYLOAD_NOT_VERIFIED),
+                      OCA_FAIL_PAYLOAD_NOT_VERIFIED);
+        ASSERT_TRUE(oca_vouching_from_results(record) != OCA_SECURE_TRUE);
+        ASSERT_TRUE(oca_verdict_from_record(record) != OCA_VERDICT_VERIFIED);
+    }
+
+    /* Bits that are not a result refuse as well: a second working adds such. */
+    static const uint32_t bits[] = { 1u, 0x80000000u, 0x00010000u, 0xFFFFFFFFu };
+    for (unsigned i = 0u; i < sizeof bits / sizeof bits[0]; ++i) {
+        record = bits[i];
+        ASSERT_EQ_INT(oca_result_from_record(&record, OCA_FAIL_PAYLOAD_NOT_VERIFIED),
+                      OCA_FAIL_PAYLOAD_NOT_VERIFIED);
     }
 }
 
@@ -13016,6 +13092,8 @@ int main(int argc, char **argv)
 
     /* Words worked out from a check's result */
     RUN_TEST(test_the_verdict_patterns_are_far_from_every_other_pattern);
+    RUN_TEST(test_a_secure_bool_becomes_a_mask_and_a_damaged_one_is_found);
+    RUN_TEST(test_a_check_that_ends_on_its_record_passes_only_an_empty_one);
     RUN_TEST(test_only_ok_gives_a_verified_verdict_or_a_true_vouching);
     RUN_TEST(test_the_expected_verdict_follows_the_due_word);
 

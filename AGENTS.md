@@ -559,8 +559,9 @@ packer cannot write to be a listed format code point.
      time from its values with no branch, OR that into the same word, and add the
      branch to `DECISIONS` in the same test. A payload
      check takes the stage's record, `payload_record_t` in `lib/payload.c`, and ORs its
-     result into the record's refusals before the result is tested, because the stage
-     works its result and `payload_verified` out from that record. Add a fixture
+     result into the record's refusals, through `oca_refusal_bits()`, before the result is
+     tested, because the stage works its result and `payload_verified` out from that
+     record. Add a fixture
      under `test/fixtures/configs/` and a matching integration test.
    - **Not validator-relevant**: add the symbol to `NOT_REQUIRED_PREFIXES` in
      `sync_layout.py` with a one-line "why this is OK" comment.

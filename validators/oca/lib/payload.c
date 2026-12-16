@@ -50,7 +50,7 @@
 typedef struct payload_record {
     /** Every result the stage tested, OR-ed in before its test. OCA_OK is
      *  zero, so this is zero only while each of them was OCA_OK. */
-    volatile uint32_t refusals;
+    oca_record_t refusals;
     /** Zero until the stage settles it. OCA_VERDICT_NOT_DUE once the stage
      *  finds that no payload is declared. After the last payload check has
      *  run, OCA_VERDICT_VERIFIED when `refusals` was zero at that point. */
@@ -251,7 +251,7 @@ static oca_result_t compare_digest(const uint8_t *field, const uint8_t *digest,
         && oca_ct_diff(field, digest, digest_size) == 0) {
         compared = OCA_OK;
     }
-    record->refusals |= compared;
+    record->refusals |= oca_refusal_bits(compared);
 
     /* `compared` is decided on the one branch above. The digests are compared
      * a second time here, and the record takes that difference as it is, with
@@ -452,7 +452,7 @@ static oca_result_t check_payload_hash_chain_and_entries(
      * result recorded up to now, and nowhere else. A stage that never reaches
      * this line leaves the verdict at zero, which is neither verdict
      * pattern. */
-    record->verdict = oca_verdict_from_result(record->refusals);
+    record->verdict = oca_verdict_from_record(record->refusals);
     return r != OCA_OK ? r : entry_verdict;
 }
 
@@ -492,7 +492,7 @@ static oca_result_t check_plaintext_payload(
     uint64_t image_count = 0u;
     size_t toc_bytes = 0u;
     oca_result_t r = validate_toc_structure(pt, pt_len, &image_count, &toc_bytes);
-    record->refusals |= r;
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
@@ -579,7 +579,7 @@ static oca_result_t check_cleartext_payload(const uint8_t *payload, size_t paylo
     uint64_t image_count = 0u;
     size_t toc_bytes = 0u;
     r = read_toc_span(payload, payload_len, &image_count, &toc_bytes);
-    record->refusals |= r;
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
@@ -763,13 +763,13 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     oca_key_source_t key_source = 0u;
     uint16_t secret_select = 0u;
     r = input_key_status(body, &key_source, &secret_select);
-    record->refusals |= r;
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
     const oca_kdf_t kdf = oca_le_u16(body + OCA_OFF_ENCRYPTION_KDF);
     r = oca_kdf_status(kdf);
-    record->refusals |= r;
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
@@ -806,7 +806,7 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
         return OCA_FAIL_PAYLOAD_NOT_VERIFIED;
     }
     r = cb->decrypt_payload(&in, &plaintext, &plaintext_len);
-    record->refusals |= r;
+    record->refusals |= oca_refusal_bits(r);
     /* Codes that name a specific cause pass through by name; everything else
      * collapses to OCA_FAIL_DECRYPT. Anything a caller must be able to tell
      * apart therefore has to be listed here — a code added to the enum but not
@@ -936,8 +936,7 @@ static oca_secure_bool_t payload_declared(const uint8_t *body)
     for (size_t i = 0u; i < sizeof(uint64_t); ++i) {
         declared |= fields[OCA_OFF_PAYLOAD_LENGTH + i];
     }
-    return (oca_secure_bool_t)(OCA_SECURE_FALSE
-        ^ (oca_mask_if_nonzero(declared) & (OCA_SECURE_TRUE ^ OCA_SECURE_FALSE)));
+    return oca_true_if_ones(oca_mask_if_nonzero(declared));
 }
 
 /**
@@ -977,7 +976,7 @@ static oca_result_t check_declared_payload(
     oca_payload_plaintext_t *found, payload_record_t *record)
 {
     oca_result_t status = check_payload_algorithms(body, encrypted);
-    record->refusals |= status;
+    record->refusals |= oca_refusal_bits(status);
     if (status != OCA_OK) {
         return status;
     }
@@ -1045,7 +1044,7 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
      * only. An encrypted payload whose context records no authentication is
      * therefore refused with that rule's own code. */
     status = oca_check_payload_encryption_policy(body, cb, ctx);
-    record.refusals |= status;
+    record.refusals |= oca_refusal_bits(status);
     if (status != OCA_OK) {
         return status;
     }
@@ -1055,7 +1054,7 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
      * the first payload byte is read, and before a manifest with no payload
      * is passed. */
     status = oca_check_authentication_complete(body, cb, ctx);
-    record.refusals |= status;
+    record.refusals |= oca_refusal_bits(status);
     if (status != OCA_OK) {
         return status;
     }
@@ -1067,7 +1066,7 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
     } else {
         status = check_declared_payload(body, payload, payload_len, encrypted,
                                         declared_span, cb, &found, &record);
-        record.refusals |= status;
+        record.refusals |= oca_refusal_bits(status);
         if (status != OCA_OK) {
             return status;
         }
@@ -1084,17 +1083,18 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
      * only when both hold.
      *
      * The word in the context and the result are each worked out from
-     * `mismatch`, read again for each. It is volatile so that the compiler
+     * `mismatch`, read again for each. A record is volatile, so the compiler
      * cannot return the constant it knows on the path where every test
-     * passed. */
+     * passed. The result is refused on a branch first, and then worked out:
+     * oca_result_from_record() says why it takes both. */
     const oca_secure_bool_t due = payload_declared(body);
-    volatile uint32_t mismatch =
+    oca_record_t mismatch =
         (record.verdict ^ oca_verdict_expected(due)) | record.refusals;
     if (ctx != 0) {
         ctx->payload_verified = oca_vouching_from_results(mismatch);
     }
     const oca_result_t result =
-        oca_refusal_unless_zero(mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);
+        oca_result_from_record(&mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);
     if (result == OCA_OK && found.bytes != 0) {
         report_plaintext(out_plaintext, found.bytes, found.len);
     }

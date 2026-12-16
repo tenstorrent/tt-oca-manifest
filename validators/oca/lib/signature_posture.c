@@ -226,7 +226,7 @@ static uint32_t class_refused(oca_secure_bool_t enforced, int bit,
 {
     /* All ones when the manifest declares the class, and zero when it does
      * not. */
-    const uint32_t declared = enforced ^ OCA_SECURE_FALSE;
+    const uint32_t declared = oca_ones_if_true(enforced);
     /* -1 has every bit set. Its top bit marks a type that names no class, and
      * the rest still selects a bit inside the register. */
     const uint32_t at = (uint32_t)bit;
@@ -234,9 +234,8 @@ static uint32_t class_refused(oca_secure_bool_t enforced, int bit,
     const uint32_t own_bit = (uint32_t)0u
         - (((uint32_t)revoke[(at / 8u) % OCA_LEN_SIGNATURE_CLASS_REVOKE] >> (at % 8u)) & 1u);
 
-    /* Rotating a word by one bit leaves it unchanged only when its bits are
-     * all alike, so this is zero only when `enforced` holds a pattern. */
-    uint32_t refused = declared ^ ((declared << 1) | (declared >> 31));
+    /* Zero only when `enforced` holds a pattern. */
+    uint32_t refused = oca_bits_differ(declared);
     refused |= declared & no_class;
     refused |= declared & in_use & own_bit;
     refused |= oca_mask_if_nonzero(demanded) & ~declared & in_use;
@@ -303,8 +302,8 @@ static uint32_t posture_refused(const volatile uint8_t *body,
     /* One declared class must be left whose group is in use: the signature of
      * any other class is not verified. Each term is all ones for such a
      * class, and zero for any other. */
-    refused |= ~(((enforce_classic ^ OCA_SECURE_FALSE) & classic_in_use)
-                 | ((enforce_pqc ^ OCA_SECURE_FALSE) & pqc_in_use));
+    refused |= ~((oca_ones_if_true(enforce_classic) & classic_in_use)
+                 | (oca_ones_if_true(enforce_pqc) & pqc_in_use));
     return refused;
 }
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
@@ -367,7 +366,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
      * check's refusal, and the vouching at the end is worked out from it. A
      * refusal whose return is skipped then leaves a vouching that is not
      * OCA_SECURE_TRUE. */
-    volatile uint32_t refusals = OCA_OK;
+    oca_record_t refusals = 0u;
 
     /* Algorithm revocation, for each class the manifest declares. A class's
      * check is left out only on an exact OCA_SECURE_FALSE, so a corrupted
@@ -378,7 +377,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         oca_result_t r = check_class_algorithm(
             classical_revoke_bit(body[OCA_OFF_SIGNATURE_TYPE]),
             classical_disabled, revoke, &skip_classic);
-        refusals |= (uint32_t)r;
+        refusals |= oca_refusal_bits(r);
         if (r != OCA_OK) {
             return r;
         }
@@ -392,7 +391,7 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
         oca_result_t r = check_class_algorithm(
             pqc_revoke_bit(body[OCA_PQC_OFF_SIGNATURE_TYPE]), pqc_disabled, revoke,
             &skip_pqc);
-        refusals |= (uint32_t)r;
+        refusals |= oca_refusal_bits(r);
         if (r != OCA_OK) {
             return r;
         }
@@ -421,14 +420,14 @@ oca_result_t oca_check_signature_posture(const uint8_t *body,
     oca_result_t met = check_cohort(
         ((root & OCA_COHORT_CLASSICAL_BIT) != 0u) ? OCA_SECURE_TRUE : OCA_SECURE_FALSE,
         ctx->secure_boot_enforce_classic, classical_disabled);
-    refusals |= (uint32_t)met;
+    refusals |= oca_refusal_bits(met);
     if (met != OCA_OK) {
         return met;
     }
     met = check_cohort(
         ((root & OCA_COHORT_PQC_BIT) != 0u) ? OCA_SECURE_TRUE : OCA_SECURE_FALSE,
         ctx->secure_boot_enforce_pqc, pqc_disabled);
-    refusals |= (uint32_t)met;
+    refusals |= oca_refusal_bits(met);
     if (met != OCA_OK) {
         return met;
     }
@@ -505,16 +504,15 @@ uint32_t oca_skip_evidence_mismatch(oca_secure_bool_t declared,
                                     uint8_t device_code,
                                     uint8_t group_code)
 {
-    /* The two patterns are complements, so this is all ones when the confirm
-     * says skipped and zero when it says not skipped. */
-    const uint32_t skipped = confirmed ^ OCA_SECURE_FALSE;
+    /* All ones when the confirm says skipped, and zero when it says not
+     * skipped. */
+    const uint32_t skipped = oca_ones_if_true(confirmed);
 
-    /* Rotating a word by one bit leaves it unchanged only when its bits are
-     * all alike, so this is zero only when `confirmed` holds a pattern. */
-    uint32_t mismatch = skipped ^ ((skipped << 1) | (skipped >> 31));
+    /* Zero only when `confirmed` holds a pattern. */
+    uint32_t mismatch = oca_bits_differ(skipped);
     mismatch |= recorded ^ confirmed;
     /* The last two hold a skipped class only, which the mask selects. */
-    mismatch |= skipped & (declared ^ OCA_SECURE_TRUE);
+    mismatch |= skipped & oca_ones_if_false(declared);
     mismatch |= skipped & (uint32_t)(device_code ^ group_code);
     return mismatch;
 }
