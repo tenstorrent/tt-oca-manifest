@@ -40,6 +40,10 @@
  *   Signature,  DER (0x01)  EC only: an RFC 3279 ECDSA-Sig-Value
  *
  * OpenSSL wants an ECDSA signature as DER, so the raw form is re-encoded here.
+ *
+ * A classical signature is verified against the digest the library hands
+ * over, when it hands one, and the signed region is not hashed again.
+ * Otherwise the region is hashed here, with the hash the primitive names.
  */
 
 #include "openssl_crypto.h"
@@ -57,6 +61,7 @@
 #include <openssl/opensslv.h>
 #include <openssl/param_build.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/x509.h>
 
 #if OPENSSL_VERSION_NUMBER < 0x30500000L
@@ -521,13 +526,59 @@ static int rsa_exponent_acceptable(const EVP_PKEY *pkey)
     return ok;
 }
 
+/* The options --verify-from-digest-only is read from. */
+static const cli_options_t *g_verify_options;
+
+void openssl_verify_bind(const cli_options_t *opt)
+{
+    g_verify_options = opt;
+}
+
+/**
+ * @brief Verify a classical signature against a digest already computed.
+ *
+ * @param[in] pkey        The public key.
+ * @param[in] md          The hash the primitive names.
+ * @param[in] sig         The signature, as OpenSSL reads it.
+ * @param[in] sig_len     Its length.
+ * @param[in] digest      The digest of the signed region.
+ * @param[in] digest_len  Its length, which must be @p md's digest size.
+ * @retval OCA_OK                        Signature verified.
+ * @retval OCA_FAIL_SIGNATURE            Verification mismatch, or a digest of
+ *                                       another length than @p md's.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE An OpenSSL allocation failure.
+ */
+static oca_result_t verify_against_digest(EVP_PKEY *pkey, const EVP_MD *md,
+                                          const unsigned char *sig, size_t sig_len,
+                                          const uint8_t *digest, size_t digest_len)
+{
+    if (EVP_MD_get_size(md) <= 0 || digest_len != (size_t)EVP_MD_get_size(md)) {
+        return OCA_FAIL_SIGNATURE;
+    }
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, NULL);
+    if (ctx == NULL) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    oca_result_t result = OCA_FAIL_SIGNATURE;
+    if (EVP_PKEY_verify_init(ctx) == 1
+        && (EVP_PKEY_get_base_id(pkey) != EVP_PKEY_RSA
+            || EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) == 1)
+        && EVP_PKEY_CTX_set_signature_md(ctx, md) == 1
+        && EVP_PKEY_verify(ctx, sig, sig_len, digest, digest_len) == 1) {
+        result = OCA_OK;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    return result;
+}
+
 oca_result_t openssl_verify_signature(
     const oca_crypto_blob_t *signature,
     const oca_crypto_blob_t *public_key,
-    const uint8_t *signed_region, size_t signed_region_len)
+    const oca_signed_message_t *message)
 {
 
-    if (signature == NULL || public_key == NULL || signed_region == NULL) {
+    if (signature == NULL || public_key == NULL || message == NULL
+        || message->region == NULL) {
         return OCA_FAIL_INVALID_ARG;
     }
     if (signature->primitive_type != public_key->primitive_type
@@ -535,7 +586,13 @@ oca_result_t openssl_verify_signature(
         return OCA_FAIL_INVALID_ARG;
     }
     if (signature->key_algorithm == OCA_KEY_ALGO_PQC) {
-        return verify_pqc(signature, public_key, signed_region, signed_region_len);
+        return verify_pqc(signature, public_key, message->region, message->region_len);
+    }
+    /* A backend with no hash of its own verifies only from a digest it is
+     * handed. */
+    if (message->digest == NULL && g_verify_options != NULL
+        && g_verify_options->verify_from_digest_only) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
 
     EVP_PKEY *pkey = decode_public_key(public_key);
@@ -594,6 +651,16 @@ oca_result_t openssl_verify_signature(
         return OCA_FAIL_INVALID_ARG;
     }
 
+    /* RSA-3072 signs a SHA-256 digest; an ECDSA primitive names its own. */
+    const EVP_MD *digest = ecdsa != NULL ? ecdsa->digest() : EVP_sha256();
+    if (message->digest != NULL) {
+        oca_result_t handed = verify_against_digest(pkey, digest, sig_bytes, sig_len,
+                                                    message->digest, message->digest_len);
+        OPENSSL_free(sig_der);
+        EVP_PKEY_free(pkey);
+        return handed;
+    }
+
     EVP_MD_CTX *md_ctx = EVP_MD_CTX_new();
     if (md_ctx == NULL) {
         OPENSSL_free(sig_der);
@@ -601,15 +668,13 @@ oca_result_t openssl_verify_signature(
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
 
-    /* RSA-3072 signs a SHA-256 digest; an ECDSA primitive names its own. */
-    const EVP_MD *digest = ecdsa != NULL ? ecdsa->digest() : EVP_sha256();
     oca_result_t result = OCA_OK;
     if (EVP_DigestVerifyInit(md_ctx, NULL, digest, NULL, pkey) != 1) {
         result = OCA_FAIL_SIGNATURE;
     } else {
         int rc = EVP_DigestVerify(md_ctx,
                                   sig_bytes, sig_len,
-                                  signed_region, signed_region_len);
+                                  message->region, message->region_len);
         if (rc != 1) {
             result = OCA_FAIL_SIGNATURE;
         }

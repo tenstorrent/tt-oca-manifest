@@ -388,7 +388,7 @@ def library_with_max_digest_size(tmp_path, size):
     """A copy of the library whose largest hash digest is size bytes."""
     lib = tmp_path / "lib"
     shutil.copytree(LIB_DIR, lib, ignore=shutil.ignore_patterns("scripts"))
-    header = lib / "algorithms.h"
+    header = lib / "oca_validator.h"
     text, count = re.subn(r"^#define OCA_HASH_MAX_DIGEST_SIZE \S+$",
                           f"#define OCA_HASH_MAX_DIGEST_SIZE {size}u",
                           header.read_text(), flags=re.M)

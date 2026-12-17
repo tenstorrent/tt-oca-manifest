@@ -53,6 +53,11 @@ typedef struct cli_options {
      * whatever the manifest carries, which is only ever right for structural
      * checks on a fixture whose key is not the point. */
     bool     trust_any_root_key;
+    /* --verify-from-digest-only: the verify callback refuses a classical
+     * signature the library hands no digest for, as a backend with no hash of
+     * its own would. Such a consumer accepts only a manifest whose
+     * manifest_hash_type is the hash its classical signature is over. */
+    bool     verify_from_digest_only;
     bool     root_key_digest_present;
     uint8_t  root_key_digest[32];
     unsigned root_key_slot;

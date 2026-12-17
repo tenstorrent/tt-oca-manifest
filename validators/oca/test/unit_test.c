@@ -698,11 +698,10 @@ static oca_hw_result_t fixed_version_cb(oca_version_level_t level,
 /* verify_signature stub returning OCA_OK, so secure-boot tests need no OpenSSL. */
 static oca_result_t pass_signature_cb(const oca_crypto_blob_t *sig,
                                       const oca_crypto_blob_t *pk,
-                                      const uint8_t *signed_region,
-                                      size_t signed_region_len)
+                                      const oca_signed_message_t *message)
 {
-    (void)sig; (void)pk; (void)signed_region;
-    (void)signed_region_len;    return OCA_OK;
+    (void)sig; (void)pk; (void)message;
+    return OCA_OK;
 }
 
 /* Secure-boot-state predicates. Since secure boot is secure-by-default when
@@ -1411,7 +1410,7 @@ TEST(test_manifest_hash_match_passes)
     oca_callbacks_t cb;
     memset(&cb, 0, sizeof(cb));
     cb.hash = stub_hash_pass;
-    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_OK);
 }
 
 TEST(test_manifest_hash_mismatch_fails)
@@ -1421,7 +1420,7 @@ TEST(test_manifest_hash_mismatch_fails)
     oca_callbacks_t cb;
     memset(&cb, 0, sizeof(cb));
     cb.hash = stub_hash_fail; /* returns 0xFFs — doesn't match buf */
-    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb),
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL),
                   OCA_FAIL_MANIFEST_HASH);
 }
 
@@ -1546,7 +1545,7 @@ TEST(test_manifest_hash_dirty_padding_fails)
     oca_callbacks_t cb;
     memset(&cb, 0, sizeof(cb));
     cb.hash = stub_hash_pass;
-    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb),
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL),
                   OCA_FAIL_MANIFEST_HASH);
 }
 
@@ -2514,7 +2513,7 @@ TEST(test_every_digest_site_holds_the_hash_row_to_its_type)
     oca_callbacks_t cb;
     memset(&cb, 0, sizeof cb);
     cb.hash = stub_hash_pass;
-    ASSERT_EQ_INT(oca_check_manifest_hash(body, &cb), sound ? OCA_OK : OCA_FAIL_MANIFEST_HASH);
+    ASSERT_EQ_INT(oca_check_manifest_hash(body, &cb, NULL), sound ? OCA_OK : OCA_FAIL_MANIFEST_HASH);
 
     uint8_t clear[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
     build_cleartext_bundle(clear);
@@ -4363,45 +4362,51 @@ static void set_revoke_bit(uint8_t buf[OCA_CLASSIC_BODY_SIZE], unsigned n)
 
 static oca_result_t counting_signature_cb(const oca_crypto_blob_t *sig,
                                           const oca_crypto_blob_t *pk,
-                                          const uint8_t *signed_region,
-                                          size_t signed_region_len)
+                                          const oca_signed_message_t *message)
 {
-    (void)sig; (void)pk; (void)signed_region; (void)signed_region_len;    g_fx.sig_calls++;
+    (void)sig; (void)pk; (void)message;
+    g_fx.sig_calls++;
     return OCA_OK;
 }
 
 static oca_result_t failing_signature_cb(const oca_crypto_blob_t *sig,
                                          const oca_crypto_blob_t *pk,
-                                         const uint8_t *signed_region,
-                                         size_t signed_region_len)
+                                         const oca_signed_message_t *message)
 {
-    (void)sig; (void)pk; (void)signed_region; (void)signed_region_len;    g_fx.sig_calls++;
+    (void)sig; (void)pk; (void)message;
+    g_fx.sig_calls++;
     return OCA_FAIL_SIGNATURE;
 }
 
-/* Captures which signature blob each verify call was handed, and optionally
- * fails exactly one algorithm family — the hybrid AND tests need to fail each
- * class in turn while the other verifies. Outside the fixture; tests that
- * assert on these reset them by hand. */
+/* Captures which signature blob and message each verify call was handed, and
+ * optionally fails exactly one algorithm family — the hybrid AND tests need to
+ * fail each class in turn while the other verifies. Outside the fixture; tests
+ * that assert on these reset them by hand. */
 static const uint8_t *g_verify_sig_bytes[2];
 static oca_key_algorithm_t g_verify_algo[2];
 static size_t g_verify_region_len[2];
 static oca_crypto_blob_t g_verify_pk_blob[2];
 static oca_crypto_blob_t g_verify_sig_blob[2];
+static oca_signed_message_t g_verify_message[2];
+static uint8_t g_verify_digest[2][OCA_HASH_MAX_DIGEST_SIZE];
 static bool g_verify_fail_enabled;
 static oca_key_algorithm_t g_verify_fail_algo;
 static oca_result_t verify_capture_cb(const oca_crypto_blob_t *sig,
                                       const oca_crypto_blob_t *pk,
-                                      const uint8_t *signed_region,
-                                      size_t signed_region_len)
+                                      const oca_signed_message_t *message)
 {
-    (void)signed_region;
     if (g_fx.sig_calls >= 0 && g_fx.sig_calls < 2) {
         g_verify_sig_bytes[g_fx.sig_calls]  = sig->bytes;
         g_verify_algo[g_fx.sig_calls]       = sig->key_algorithm;
-        g_verify_region_len[g_fx.sig_calls] = signed_region_len;
+        g_verify_region_len[g_fx.sig_calls] = message->region_len;
         g_verify_pk_blob[g_fx.sig_calls]    = *pk;
         g_verify_sig_blob[g_fx.sig_calls]   = *sig;
+        g_verify_message[g_fx.sig_calls]    = *message;
+        /* The digest may live in a context that is gone when the test looks. */
+        memset(g_verify_digest[g_fx.sig_calls], 0, OCA_HASH_MAX_DIGEST_SIZE);
+        if (message->digest != NULL && message->digest_len <= OCA_HASH_MAX_DIGEST_SIZE) {
+            memcpy(g_verify_digest[g_fx.sig_calls], message->digest, message->digest_len);
+        }
     }
     g_fx.sig_calls++;
     if (g_verify_fail_enabled && sig->key_algorithm == g_verify_fail_algo) {
@@ -4450,13 +4455,13 @@ TEST(test_manifest_hash_refuses_an_unsupported_hash_type_before_hashing)
         build_minimal_manifest(buf);
         buf[OCA_OFF_MANIFEST_HASH_TYPE] = UNSUPPORTED_HASH_TYPES[i].type;
         g_hash_calls = 0;
-        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), UNSUPPORTED_HASH_TYPES[i].code);
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), UNSUPPORTED_HASH_TYPES[i].code);
         ASSERT_EQ_INT(g_hash_calls, 0);
 
         static uint8_t pqc[OCA_PQC_BODY_SIZE];
         build_minimal_pqc_manifest(pqc);
         pqc[OCA_OFF_MANIFEST_HASH_TYPE] = UNSUPPORTED_HASH_TYPES[i].type;
-        ASSERT_EQ_INT(oca_check_manifest_hash(pqc, &cb), UNSUPPORTED_HASH_TYPES[i].code);
+        ASSERT_EQ_INT(oca_check_manifest_hash(pqc, &cb, NULL), UNSUPPORTED_HASH_TYPES[i].code);
         ASSERT_EQ_INT(g_hash_calls, 0);
     }
 }
@@ -4473,7 +4478,7 @@ TEST(test_the_hash_callback_is_asked_for_the_named_digest)
     build_minimal_manifest(buf);
     g_hash_type = 0u;
     g_hash_len = 0u;
-    (void)oca_check_manifest_hash(buf, &cb);
+    (void)oca_check_manifest_hash(buf, &cb, NULL);
     ASSERT_EQ_INT(g_hash_type, TEST_HASH_TYPE);
     ASSERT_EQ_INT(g_hash_len, TEST_DIGEST_SIZE);
 
@@ -4608,25 +4613,25 @@ TEST(test_manifest_hash_covers_the_whole_digest_of_each_hash)
 
         g_hash_calls = 0;
         if (!IMPLEMENTED_HASHES[h].enabled) {
-            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_FAIL_ALGORITHM_NOT_ENABLED);
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_FAIL_ALGORITHM_NOT_ENABLED);
             ASSERT_EQ_INT(g_hash_calls, 0);
             continue;
         }
-        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_OK);
         ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[h].type);
         ASSERT_EQ_INT(g_hash_len, size);
 
         for (size_t i = 0u; i < size; ++i) {
             field[i] ^= 0x01u;
-            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_FAIL_MANIFEST_HASH);
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_FAIL_MANIFEST_HASH);
             field[i] ^= 0x01u;
         }
         for (size_t i = size; i < OCA_LEN_HASH_FIELD; ++i) {
             field[i] = 0x01u;
-            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_FAIL_MANIFEST_HASH);
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_FAIL_MANIFEST_HASH);
             field[i] = 0x00u;
         }
-        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_OK);
     }
 }
 
@@ -4699,7 +4704,7 @@ TEST(test_the_manifest_and_payload_hash_types_are_judged_separately)
         pattern_digest(buf + OCA_CLASSIC_BODY_SIZE + OCA_TOC_HEADER_SIZE
                        + OCA_TOC_ENTRY_OFF_HASH, IMPLEMENTED_HASHES[p].digest_size);
 
-        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb), OCA_OK);
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_OK);
         ASSERT_EQ_INT(g_hash_type, IMPLEMENTED_HASHES[m].type);
         ASSERT_EQ_INT(g_hash_len, IMPLEMENTED_HASHES[m].digest_size);
 
@@ -6549,8 +6554,8 @@ static const oca_signature_algorithm_t *row_if_enabled(oca_key_algorithm_t famil
 
 /* Each row the build enables carries the format's encoded lengths, and the DER
  * rules the build chooses; an algorithm it leaves off has no row. A row's DER
- * rules are bytes, so on an ABI that aligns a uint16_t to two bytes a row is
- * 10 bytes. */
+ * rules and the hash it signs a digest of are bytes, so on an ABI that aligns
+ * a uint16_t to two bytes a row is 10 bytes. */
 TEST(test_signature_rows_carry_the_format_encoded_lengths)
 {
     ASSERT_EQ_INT(sizeof(oca_signature_algorithm_t), 10);
@@ -6563,6 +6568,8 @@ TEST(test_signature_rows_carry_the_format_encoded_lengths)
         ASSERT_EQ_INT(rsa->public_key_der,
                       CFG_DER_RSA ? OCA_DER_ENABLED : OCA_DER_DISABLED);
         ASSERT_EQ_INT(rsa->signature_der, OCA_DER_UNDEFINED);
+        ASSERT_EQ_INT(rsa->digest_type, OCA_HASH_TYPE_SHA2_256);
+        ASSERT_EQ_INT(oca_signature_digest_size(rsa), 32);
     }
 
     const oca_signature_algorithm_t *ecdsa =
@@ -6574,6 +6581,8 @@ TEST(test_signature_rows_carry_the_format_encoded_lengths)
         ASSERT_EQ_INT(ecdsa->signature_der,
                       CFG_DER_ECDSA ? OCA_DER_ENABLED : OCA_DER_DISABLED);
         ASSERT_EQ_INT(ecdsa->signature_der_max, 72);
+        ASSERT_EQ_INT(ecdsa->digest_type, OCA_HASH_TYPE_SHA2_256);
+        ASSERT_EQ_INT(oca_signature_digest_size(ecdsa), 32);
     }
 
     const oca_signature_algorithm_t *ecdsa_p384 =
@@ -6585,6 +6594,8 @@ TEST(test_signature_rows_carry_the_format_encoded_lengths)
         ASSERT_EQ_INT(ecdsa_p384->signature_der,
                       CFG_DER_ECDSA ? OCA_DER_ENABLED : OCA_DER_DISABLED);
         ASSERT_EQ_INT(ecdsa_p384->signature_der_max, 104);
+        ASSERT_EQ_INT(ecdsa_p384->digest_type, OCA_HASH_TYPE_SHA2_384);
+        ASSERT_EQ_INT(oca_signature_digest_size(ecdsa_p384), 48);
     }
 
     const oca_signature_algorithm_t *ml_dsa =
@@ -6594,6 +6605,35 @@ TEST(test_signature_rows_carry_the_format_encoded_lengths)
         ASSERT_EQ_INT(ml_dsa->signature_raw, 4627);
         ASSERT_EQ_INT(ml_dsa->public_key_der, OCA_DER_UNDEFINED);
         ASSERT_EQ_INT(ml_dsa->signature_der, OCA_DER_UNDEFINED);
+        ASSERT_EQ_INT(ml_dsa->digest_type, 0);
+        ASSERT_EQ_INT(oca_signature_digest_size(ml_dsa), 0);
+    }
+}
+
+/* The digest a signature row signs is sized by the format's rule for its hash.
+ * A row that names no hash, a reserved one, or one wider than the digest
+ * buffers has no digest the library can hand over. */
+TEST(test_a_signature_rows_digest_is_sized_by_its_hash)
+{
+    static const struct {
+        uint8_t digest_type;
+        size_t  want;
+    } rows[] = {
+        { 0x00u, 0u },    /* signs the message itself */
+        { 0x01u, 32u },   /* SHA2-256 */
+        { 0x02u, 48u },   /* SHA2-384 */
+        { 0x03u, 0u },    /* SHA2-512: wider than the buffers */
+        { 0x04u, 32u },   /* SHA3-256 */
+        { 0x05u, 48u },   /* SHA3-384 */
+        { 0x08u, 0u },    /* SHAKE256-512: wider than the buffers */
+        { 0x09u, 0u },    /* reserved */
+        { 0xFFu, 0u },
+    };
+    for (size_t i = 0u; i < sizeof rows / sizeof rows[0]; ++i) {
+        oca_signature_algorithm_t row;
+        memset(&row, 0, sizeof row);
+        row.digest_type = rows[i].digest_type;
+        ASSERT_EQ_INT(oca_signature_digest_size(&row), rows[i].want);
     }
 }
 
@@ -6642,6 +6682,8 @@ TEST(test_the_classical_description_check_returns_the_blobs_it_validated)
     assert_blob(&blobs.public_key, buf + OCA_OFF_PUBLIC_KEY, OCA_LEN_PUBLIC_KEY,
                 388u, OCA_BLOB_PUBLIC_KEY, OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256,
                 OCA_KEY_ALGO_CLASSIC);
+    ASSERT_EQ_INT(blobs.digest_type, OCA_HASH_TYPE_SHA2_256);
+    ASSERT_EQ_INT(blobs.digest_size, 32);
 }
 
 TEST(test_the_pqc_description_check_returns_the_blobs_it_validated)
@@ -6656,6 +6698,8 @@ TEST(test_the_pqc_description_check_returns_the_blobs_it_validated)
                 OCA_PRIMITIVE_ML_DSA_87, OCA_KEY_ALGO_PQC);
     assert_blob(&blobs.public_key, buf + OCA_PQC_OFF_PUBLIC_KEY, OCA_PQC_LEN_PUBLIC_KEY,
                 2592u, OCA_BLOB_PUBLIC_KEY, OCA_PRIMITIVE_ML_DSA_87, OCA_KEY_ALGO_PQC);
+    ASSERT_EQ_INT(blobs.digest_type, 0);
+    ASSERT_EQ_INT(blobs.digest_size, 0);
 }
 
 /* A description the check refuses leaves both blobs empty, whatever they held
@@ -6685,6 +6729,8 @@ TEST(test_a_refused_description_returns_empty_blobs)
                       refusals[i].want);
         ASSERT_TRUE(blob_is_empty(&blobs.signature));
         ASSERT_TRUE(blob_is_empty(&blobs.public_key));
+        ASSERT_EQ_INT(blobs.digest_type, 0);
+        ASSERT_EQ_INT(blobs.digest_size, 0);
     }
 
     uint8_t classic[OCA_CLASSIC_BODY_SIZE];
@@ -7320,6 +7366,420 @@ TEST(test_hybrid_signature_verifies_both_classes)
     ASSERT_TRUE(g_verify_sig_bytes[1] == buf + OCA_PQC_OFF_SIGNATURE_PQC);
     ASSERT_TRUE(g_verify_region_len[1] == OCA_PQC_SIGNED_REGION_END);
     ASSERT_TRUE(ctx.secure_boot_authenticated == OCA_SECURE_TRUE);
+}
+
+/* ------------------------------------------------------------------ */
+/* The digest the verifier is handed                                  */
+/*                                                                    */
+/* The manifest hash check records the digest its hash callback       */
+/* computed, and the signature check hands it to a classical verifier */
+/* when it is the digest that verifier's signature is over. These     */
+/* tests hold what is handed over, and what never is: the             */
+/* manifest_hash field, a digest left from an earlier use of the      */
+/* context, and a digest of all zero.                                 */
+/* ------------------------------------------------------------------ */
+
+/* Each classical algorithm as a raw description on a secure manifest, the hash
+ * it signs a digest of, and whether the build enables it. */
+static const struct {
+    oca_primitive_type_t type;
+    uint16_t             signature_size;
+    uint16_t             public_key_size;
+    oca_hash_type_t      digest_type;
+    int                  enabled;
+} CLASSICAL_SIGNERS[] = {
+    { OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256, 384u, 388u, OCA_HASH_TYPE_SHA2_256, CFG_RSA },
+    { OCA_PRIMITIVE_ECDSA_P256_SHA256, 64u, 65u, OCA_HASH_TYPE_SHA2_256, CFG_ECDSA },
+    { OCA_PRIMITIVE_ECDSA_P384_SHA384, 96u, 97u, OCA_HASH_TYPE_SHA2_384, CFG_ECDSA_P384 },
+};
+static const size_t CLASSICAL_SIGNER_COUNT =
+    sizeof CLASSICAL_SIGNERS / sizeof CLASSICAL_SIGNERS[0];
+
+/* Whether the build enables a classical algorithm together with the hash it
+ * signs a digest of: the pairs a digest can be handed over for. */
+#define CFG_SIGNER_WITH_ITS_HASH \
+    ((CFG_SHA2_256 && (CFG_RSA || CFG_ECDSA)) || (CFG_SHA2_384 && CFG_ECDSA_P384))
+
+/* A secure OCA-Classic manifest signed with one classical algorithm, whose
+ * manifest hash is of one type and holds pattern_hash()'s digest. */
+static void build_signed_manifest(uint8_t *buf, size_t signer, size_t hash)
+{
+    build_secure_manifest(buf);
+    buf[OCA_OFF_SIGNATURE_TYPE] = (uint8_t)CLASSICAL_SIGNERS[signer].type;
+    toc_put_u16(buf + OCA_OFF_SIGNATURE_SIZE, CLASSICAL_SIGNERS[signer].signature_size);
+    toc_put_u16(buf + OCA_OFF_PUBLIC_KEY_SIZE, CLASSICAL_SIGNERS[signer].public_key_size);
+    buf[OCA_OFF_MANIFEST_HASH_TYPE] = (uint8_t)IMPLEMENTED_HASHES[hash].type;
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, OCA_LEN_HASH_FIELD);
+    pattern_digest(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, IMPLEMENTED_HASHES[hash].digest_size);
+}
+
+/* The first enabled classical algorithm whose hash the build also enables, as
+ * indexes into CLASSICAL_SIGNERS and IMPLEMENTED_HASHES. Returns 0 when the
+ * build has no such pair, which CFG_SIGNER_WITH_ITS_HASH rules out. */
+static int signer_with_its_hash(size_t *signer, size_t *hash)
+{
+    for (size_t s = 0u; s < CLASSICAL_SIGNER_COUNT; ++s) {
+        for (size_t h = 0u; h < IMPLEMENTED_HASH_COUNT; ++h) {
+            if (CLASSICAL_SIGNERS[s].enabled && IMPLEMENTED_HASHES[h].enabled
+                && IMPLEMENTED_HASHES[h].type == CLASSICAL_SIGNERS[s].digest_type) {
+                *signer = s;
+                *hash = h;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+/* The callbacks a signature check needs: a hash that gives the pattern
+ * digest, and a verifier that records what it is handed. */
+static void digest_cb(oca_callbacks_t *cb)
+{
+    test_fixture_reset();
+    memset(cb, 0, sizeof *cb);
+    cb->hash              = pattern_hash;
+    cb->is_key_authorized = authorize_any_cb;
+    cb->verify_signature  = verify_capture_cb;
+    wire_posture(cb);
+    g_verify_fail_enabled = false;
+    g_hash_calls = 0;
+    memset(g_verify_message, 0, sizeof g_verify_message);
+}
+
+/* Whether every byte of a digest buffer is the unwritten mark. */
+static int digest_is_unwritten(const uint8_t *digest)
+{
+    for (size_t i = 0u; i < OCA_HASH_MAX_DIGEST_SIZE; ++i) {
+        if (digest[i] != OCA_DIGEST_UNWRITTEN_BYTE) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* Whether a digest is pattern_hash()'s over its first len bytes. */
+static int digest_is_the_pattern(const uint8_t *digest, size_t len)
+{
+    uint8_t want[OCA_HASH_MAX_DIGEST_SIZE];
+    pattern_digest(want, sizeof want);
+    return digest != NULL && len >= 1u && len <= sizeof want
+        && memcmp(digest, want, len) == 0;
+}
+
+/* A classical verifier is handed the digest the manifest hash check recorded
+ * when the manifest's hash is the one its algorithm signs a digest of, and the
+ * region alone otherwise. Either way the signed region is hashed once. */
+TEST(test_the_verifier_is_handed_the_digest_its_signature_is_over)
+{
+    for (size_t s = 0u; s < CLASSICAL_SIGNER_COUNT; ++s) {
+        for (size_t h = 0u; h < IMPLEMENTED_HASH_COUNT; ++h) {
+            if (!CLASSICAL_SIGNERS[s].enabled || !IMPLEMENTED_HASHES[h].enabled) {
+                continue;
+            }
+            uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+            build_signed_manifest(buf, s, h);
+            oca_callbacks_t cb;
+            digest_cb(&cb);
+            oca_validation_context_t ctx = determined_for(buf, &cb);
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+            ASSERT_EQ_INT(ctx.manifest_digest_type, IMPLEMENTED_HASHES[h].type);
+            ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+            ASSERT_EQ_INT(g_fx.sig_calls, 1);
+            ASSERT_EQ_INT(g_hash_calls, 1);
+
+            const oca_signed_message_t *message = &g_verify_message[0];
+            ASSERT_TRUE(message->region == buf);
+            ASSERT_EQ_INT(message->region_len, OCA_CLASSIC_SIGNED_REGION_END);
+            if (IMPLEMENTED_HASHES[h].type == CLASSICAL_SIGNERS[s].digest_type) {
+                ASSERT_TRUE(message->digest == ctx.manifest_digest);
+                ASSERT_EQ_INT(message->digest_len, IMPLEMENTED_HASHES[h].digest_size);
+                ASSERT_TRUE(digest_is_the_pattern(message->digest, message->digest_len));
+            } else {
+                ASSERT_TRUE(message->digest == NULL);
+                ASSERT_EQ_INT(message->digest_len, 0);
+            }
+        }
+    }
+}
+
+/* ML-DSA signs the region itself, so a PQC verifier is handed no digest,
+ * whatever the manifest hash check recorded. In a hybrid manifest the
+ * classical verifier is still handed the one its own signature is over. */
+TEST(test_a_pqc_verifier_is_handed_no_digest)
+{
+    static uint8_t buf[OCA_PQC_BODY_SIZE];
+    static const uint8_t controls[] = { 0x05u, 0x07u };
+    for (size_t c = 0u; c < sizeof controls; ++c) {
+        const int hybrid = controls[c] == 0x07u;
+        if (hybrid && !CFG_RSA) {
+            continue;
+        }
+        build_secure_pqc_manifest(buf, controls[c]);
+        pattern_digest(buf + OCA_PQC_OFF_MANIFEST_HASH, TEST_DIGEST_SIZE);
+        oca_callbacks_t cb;
+        digest_cb(&cb);
+        oca_validation_context_t ctx = determined_for(buf, &cb);
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(ctx.manifest_digest_type, TEST_HASH_TYPE);
+        ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(g_fx.sig_calls, hybrid ? 2 : 1);
+        ASSERT_EQ_INT(g_hash_calls, 1);
+
+        const size_t pqc = hybrid ? 1u : 0u;
+        ASSERT_TRUE(g_verify_algo[pqc] == OCA_KEY_ALGO_PQC);
+        ASSERT_TRUE(g_verify_message[pqc].region == buf);
+        ASSERT_EQ_INT(g_verify_message[pqc].region_len, OCA_PQC_SIGNED_REGION_END);
+        ASSERT_TRUE(g_verify_message[pqc].digest == NULL);
+        ASSERT_EQ_INT(g_verify_message[pqc].digest_len, 0);
+        if (hybrid) {
+            /* The classical signature is RSA-3072, over a SHA2-256 digest. */
+            ASSERT_TRUE(g_verify_algo[0] == OCA_KEY_ALGO_CLASSIC);
+            ASSERT_TRUE((g_verify_message[0].digest != NULL)
+                        == (TEST_HASH_TYPE == OCA_HASH_TYPE_SHA2_256));
+        }
+    }
+}
+
+/* The verifier is handed a digest only when the manifest hash check recorded
+ * one in the same context. A check that never ran, ran with no context, or
+ * refused, records none, and the verifier is handed the region alone. */
+TEST(test_no_digest_is_handed_over_that_the_hash_check_did_not_record)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    oca_callbacks_t cb;
+
+    /* The hash check never ran. */
+    build_signed_manifest(buf, s, h);
+    digest_cb(&cb);
+    oca_validation_context_t ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, 0);
+
+    /* It ran, and passed, with no context to record in. */
+    digest_cb(&cb);
+    ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_OK);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+
+    /* It refused, and the sequence went on regardless. */
+    buf[OCA_CLASSIC_OFF_MANIFEST_HASH] ^= 0x01u;
+    digest_cb(&cb);
+    ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_FAIL_MANIFEST_HASH);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, 0);
+}
+
+/* A digest recorded for one manifest does not outlive the next use of the
+ * context. The hash check clears the record before it can refuse, and so does
+ * oca_validation_context_init(). After a refusal that came before the callback
+ * ran, the buffer is marked unwritten: it does not hold the earlier digest. */
+TEST(test_a_recorded_digest_is_cleared_before_the_context_is_used_again)
+{
+    uint8_t good[OCA_CLASSIC_BODY_SIZE];
+    build_minimal_manifest(good);
+    pattern_digest(good + OCA_CLASSIC_OFF_MANIFEST_HASH, TEST_DIGEST_SIZE);
+    oca_callbacks_t cb;
+    memset(&cb, 0, sizeof cb);
+    cb.hash = pattern_hash;
+    oca_callbacks_t no_hash;
+    memset(&no_hash, 0, sizeof no_hash);
+
+    uint8_t bad_magic[OCA_CLASSIC_BODY_SIZE];
+    memcpy(bad_magic, good, sizeof bad_magic);
+    bad_magic[OCA_OFF_MAGIC] ^= 0xFFu;
+    uint8_t reserved_hash[OCA_CLASSIC_BODY_SIZE];
+    memcpy(reserved_hash, good, sizeof reserved_hash);
+    reserved_hash[OCA_OFF_MANIFEST_HASH_TYPE] = 0x09u;
+    uint8_t mismatch[OCA_CLASSIC_BODY_SIZE];
+    memcpy(mismatch, good, sizeof mismatch);
+    mismatch[OCA_CLASSIC_OFF_MANIFEST_HASH + TEST_DIGEST_SIZE - 1u] ^= 0x01u;
+
+    const struct {
+        const uint8_t         *body;
+        const oca_callbacks_t *cb;
+        oca_result_t           want;
+        int                    callback_ran;
+    } refusals[] = {
+        { bad_magic,     &cb,      OCA_FAIL_MAGIC,                0 },
+        { reserved_hash, &cb,      OCA_FAIL_ALGORITHM_RESERVED,   0 },
+        { good,          &no_hash, OCA_FAIL_CALLBACK_UNAVAILABLE, 0 },
+        { good,          NULL,     OCA_FAIL_CALLBACK_UNAVAILABLE, 0 },
+        { mismatch,      &cb,      OCA_FAIL_MANIFEST_HASH,        1 },
+    };
+    oca_validation_context_t ctx;
+    oca_validation_context_init(&ctx);
+    for (size_t i = 0u; i < sizeof refusals / sizeof refusals[0]; ++i) {
+        ASSERT_EQ_INT(oca_check_manifest_hash(good, &cb, &ctx), OCA_OK);
+        ASSERT_EQ_INT(ctx.manifest_digest_type, TEST_HASH_TYPE);
+        ASSERT_TRUE(digest_is_the_pattern(ctx.manifest_digest, TEST_DIGEST_SIZE));
+
+        ASSERT_EQ_INT(oca_check_manifest_hash(refusals[i].body, refusals[i].cb, &ctx),
+                      refusals[i].want);
+        ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+        if (!refusals[i].callback_ran) {
+            ASSERT_TRUE(digest_is_unwritten(ctx.manifest_digest));
+        }
+    }
+
+    ASSERT_EQ_INT(oca_check_manifest_hash(good, &cb, &ctx), OCA_OK);
+    oca_validation_context_init(&ctx);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+    ASSERT_TRUE(digest_is_unwritten(ctx.manifest_digest));
+}
+
+/* What is handed over is what the callback computed. The manifest_hash field
+ * lies outside the signed region, so once the check has passed it may hold
+ * anything: rewriting it changes nothing the verifier is handed. */
+TEST(test_the_digest_handed_over_is_the_computed_one_not_the_manifest_hash_field)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    oca_validation_context_t ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0x5Au, size);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    const oca_signed_message_t *message = &g_verify_message[0];
+    ASSERT_TRUE(message->digest == ctx.manifest_digest);
+    ASSERT_TRUE(!(message->digest >= buf && message->digest < buf + sizeof buf));
+    ASSERT_EQ_INT(message->digest_len, size);
+    ASSERT_TRUE(digest_is_the_pattern(message->digest, size));
+}
+
+/* Reports success and writes nothing. */
+static oca_result_t silent_hash(oca_hash_type_t type,
+                                const uint8_t *msg, size_t msg_len,
+                                uint8_t *out, size_t digest_len)
+{
+    (void)type; (void)msg; (void)msg_len; (void)out; (void)digest_len;
+    g_hash_calls++;
+    return OCA_OK;
+}
+
+/* A hash callback that reports success without writing leaves the buffer as
+ * the check marked it: not zero, and not the digest recorded before. A
+ * manifest_hash field of zeros does not match it. One that holds the mark does,
+ * and the verifier is then handed the mark, which no signature is over. */
+TEST(test_a_hash_callback_that_writes_nothing_leaves_the_buffer_marked_unwritten)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    oca_validation_context_t ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+
+    cb.hash = silent_hash;
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_FAIL_MANIFEST_HASH);
+    ASSERT_TRUE(digest_is_unwritten(ctx.manifest_digest));
+
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, OCA_LEN_HASH_FIELD);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_FAIL_MANIFEST_HASH);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, OCA_DIGEST_UNWRITTEN_BYTE, size);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, size);
+    ASSERT_TRUE(digest_is_unwritten(ctx.manifest_digest));
+    ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
+}
+
+/* An all-zero digest is never handed over, recorded or not: ECDSA accepts a
+ * signature forged for it from the public key alone. The verifier is handed
+ * the region and hashes it. One byte that is not zero is enough for the
+ * digest to be handed over. */
+TEST(test_an_all_zero_digest_is_never_handed_over)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, OCA_LEN_HASH_FIELD);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    cb.hash = counting_hash;    /* digests everything to zero */
+    oca_validation_context_t ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, IMPLEMENTED_HASHES[h].type);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].region == buf);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, 0);
+
+    for (size_t i = 0u; i < size; ++i) {
+        digest_cb(&cb);
+        ctx = determined_for(buf, &cb);
+        memset(ctx.manifest_digest, 0, sizeof ctx.manifest_digest);
+        ctx.manifest_digest[i] = 0x01u;
+        ctx.manifest_digest_type = IMPLEMENTED_HASHES[h].type;
+        ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+        ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
+    }
+
+    /* Bytes past the digest's own length do not count. */
+    if (size < OCA_HASH_MAX_DIGEST_SIZE) {
+        digest_cb(&cb);
+        ctx = determined_for(buf, &cb);
+        memset(ctx.manifest_digest, 0, sizeof ctx.manifest_digest);
+        ctx.manifest_digest[size] = 0x01u;
+        ctx.manifest_digest_type = IMPLEMENTED_HASHES[h].type;
+        ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+        ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    }
+}
+
+/* The manifest stage records and hands over on its own, in the caller's
+ * context or in one it owns: one hash of the signed region for the stage. */
+TEST(test_the_manifest_stage_hashes_the_signed_region_once)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+    for (int owned = 0; owned < 2; ++owned) {
+        uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+        build_signed_manifest(buf, s, h);
+        test_fixture_reset();
+        oca_callbacks_t cb;
+        build_devstate_cb(&cb, buf);
+        cb.hash             = pattern_hash;
+        cb.verify_signature = verify_capture_cb;
+        g_verify_fail_enabled = false;
+        g_hash_calls = 0;
+        oca_validation_context_t ctx;
+        ASSERT_EQ_INT(oca_validate_manifest(buf, sizeof buf, &cb, owned ? NULL : &ctx),
+                      OCA_OK);
+        ASSERT_EQ_INT(g_fx.sig_calls, 1);
+        ASSERT_EQ_INT(g_hash_calls, 1);
+        ASSERT_EQ_INT(g_verify_message[0].digest_len, size);
+        ASSERT_TRUE(digest_is_the_pattern(g_verify_digest[0], size));
+        if (!owned) {
+            ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
+            ASSERT_EQ_INT(ctx.manifest_digest_type, IMPLEMENTED_HASHES[h].type);
+        }
+    }
 }
 
 /* Either class failing fails the manifest, authenticated stays unset, and the
@@ -9692,6 +10152,7 @@ int main(int argc, char **argv)
 #if CFG_SECURE_BOOT
     RUN_TEST(test_every_signature_type_resolves_against_the_format_and_the_build);
     RUN_TEST(test_signature_rows_carry_the_format_encoded_lengths);
+    RUN_TEST(test_a_signature_rows_digest_is_sized_by_its_hash);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
                 test_the_classical_description_check_returns_the_blobs_it_validated);
     RUN_TEST_IF(CFG_PQC && CFG_ML_DSA_87,
@@ -9700,6 +10161,7 @@ int main(int argc, char **argv)
 #else
     NOT_RUN(CFG_SECURE_BOOT, test_every_signature_type_resolves_against_the_format_and_the_build);
     NOT_RUN(CFG_SECURE_BOOT, test_signature_rows_carry_the_format_encoded_lengths);
+    NOT_RUN(CFG_SECURE_BOOT, test_a_signature_rows_digest_is_sized_by_its_hash);
     NOT_RUN(CFG_SECURE_BOOT,
             test_the_classical_description_check_returns_the_blobs_it_validated);
     NOT_RUN(CFG_SECURE_BOOT, test_the_pqc_description_check_returns_the_blobs_it_validated);
@@ -9738,6 +10200,21 @@ int main(int argc, char **argv)
                 test_authorization_presents_the_key_the_verifier_receives);
     RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
                 test_hybrid_signature_verifies_both_classes);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_the_verifier_is_handed_the_digest_its_signature_is_over);
+    RUN_TEST_IF(CFG_PQC && CFG_ML_DSA_87, test_a_pqc_verifier_is_handed_no_digest);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_no_digest_is_handed_over_that_the_hash_check_did_not_record);
+    RUN_TEST_IF(CFG_CLASSIC,
+                test_a_recorded_digest_is_cleared_before_the_context_is_used_again);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_the_digest_handed_over_is_the_computed_one_not_the_manifest_hash_field);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_a_hash_callback_that_writes_nothing_leaves_the_buffer_marked_unwritten);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_an_all_zero_digest_is_never_handed_over);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_the_manifest_stage_hashes_the_signed_region_once);
     RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
                 test_hybrid_signature_fails_when_either_class_fails);
     RUN_TEST_IF(CFG_PQC && CFG_SECURE_BOOT, test_pqc_signature_requires_the_pqc_authorization);

@@ -15,8 +15,22 @@
 #include "secure_boot.h"
 
 oca_result_t oca_check_manifest_hash(const uint8_t *body,
-                                     const oca_callbacks_t *cb)
+                                     const oca_callbacks_t *cb,
+                                     oca_validation_context_t *ctx)
 {
+    /* The callback writes into the context when there is one, so the digest
+     * the verifier is later handed is the one compared here. The record is
+     * cleared, and the buffer marked unwritten, before anything can return:
+     * a check that refuses leaves no digest, and a callback that reports
+     * success without writing leaves a value no signature is over. */
+    uint8_t unkept[OCA_HASH_MAX_DIGEST_SIZE];
+    uint8_t *digest = unkept;
+    if (ctx != 0) {
+        ctx->manifest_digest_type = 0u;
+        digest = ctx->manifest_digest;
+    }
+    oca_digest_mark_unwritten(digest);
+
     oca_result_t status;
     const oca_variant_t *v = oca_variant_for_body(body, &status);
     if (v == 0) {
@@ -36,7 +50,6 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
     if (cb == 0 || cb->hash == 0) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
-    uint8_t digest[OCA_HASH_MAX_DIGEST_SIZE];
     oca_result_t r = cb->hash(hash->type, body,
                               v->signed_region_end, digest, size);
     if (r != OCA_OK) {
@@ -52,6 +65,9 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
     if (oca_ct_any_nonzero(embedded + size, OCA_LEN_HASH_FIELD - size) != 0) {
         return OCA_FAIL_MANIFEST_HASH;
     }
+    if (ctx != 0) {
+        ctx->manifest_digest_type = hash->type;
+    }
     return OCA_OK;
 }
 
@@ -64,6 +80,12 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
  * checked, with the signed region. Both classes verify over the same region,
  * [0, signed_region_end).
  *
+ * The verifier is also handed the digest the manifest hash check recorded,
+ * when three things hold. The class's algorithm signs a digest. The recorded
+ * digest is of the hash it signs. And the digest is not all zero: that is what
+ * a buffer nothing wrote holds, and ECDSA accepts a signature forged for it
+ * from the public key alone.
+ *
  * @param[in] body  Whole variant body.
  * @param[in] v     Resolved variant descriptor; supplies the signed-region
  *                  extent.
@@ -71,6 +93,7 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
  *                  as by the caller, so a path that skipped the caller's check
  *                  fails closed instead of calling through NULL — on a part
  *                  with code mapped at address zero, a jump into it.
+ * @param[in] ctx   The context, read for the recorded digest.
  * @param[in] algo  Which class's signature to verify.
  * @retval OCA_OK                          The signature verified.
  * @retval OCA_FAIL_SIGNATURE              It did not — or the callback answered
@@ -88,6 +111,7 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
 static oca_result_t verify_signature_by_class(const uint8_t *body,
                                      const oca_variant_t *v,
                                      const oca_callbacks_t *cb,
+                                     const oca_validation_context_t *ctx,
                                      oca_key_algorithm_t algo)
 {
     oca_class_blobs_t blobs;
@@ -98,8 +122,19 @@ static oca_result_t verify_signature_by_class(const uint8_t *body,
     if (cb == 0 || cb->verify_signature == 0) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
+    oca_signed_message_t message;
+    message.region     = body;
+    message.region_len = v->signed_region_end;
+    message.digest     = 0;
+    message.digest_len = 0u;
+    if (blobs.digest_size != 0u
+        && ctx->manifest_digest_type == blobs.digest_type
+        && oca_ct_any_nonzero(ctx->manifest_digest, blobs.digest_size) != 0) {
+        message.digest     = ctx->manifest_digest;
+        message.digest_len = blobs.digest_size;
+    }
     oca_result_t r = cb->verify_signature(&blobs.signature, &blobs.public_key,
-                                          body, v->signed_region_end);
+                                          &message);
     if (r == OCA_OK || r == OCA_FAIL_SIGNATURE
         || r == OCA_FAIL_CALLBACK_UNAVAILABLE) {
         return r;
@@ -181,7 +216,8 @@ oca_result_t oca_check_signature(const uint8_t *body,
         if (ctx->secure_boot_key_authorized_classic != OCA_SECURE_TRUE) {
             return OCA_FAIL_ROOT_KEY_UNAUTHORIZED;
         }
-        oca_result_t r = verify_signature_by_class(body, v, cb, OCA_KEY_ALGO_CLASSIC);
+        oca_result_t r = verify_signature_by_class(body, v, cb, ctx,
+                                                   OCA_KEY_ALGO_CLASSIC);
         if (r != OCA_OK) {
             return r;
         }
@@ -201,7 +237,7 @@ oca_result_t oca_check_signature(const uint8_t *body,
         if (ctx->secure_boot_key_authorized_pqc != OCA_SECURE_TRUE) {
             return OCA_FAIL_ROOT_KEY_UNAUTHORIZED;
         }
-        oca_result_t r = verify_signature_by_class(body, v, cb, OCA_KEY_ALGO_PQC);
+        oca_result_t r = verify_signature_by_class(body, v, cb, ctx, OCA_KEY_ALGO_PQC);
         if (r != OCA_OK) {
             return r;
         }

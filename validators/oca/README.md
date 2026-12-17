@@ -178,7 +178,7 @@ Expected `make check` output (tail) — every unit test + every fixture
 round-trip passes:
 
 ```
-356/356 passed
+365/365 passed
 PASS: all_constraints
 PASS: basic
 PASS: basic_sha384
@@ -314,11 +314,17 @@ fail until it is done.
    type its callback receives.
 3. **Add its row to `lib/algorithms.c`**, under `#if` of its macro and in the
    shape of the rows already there, with the sizes the format's encoded-length
-   tables fix. A KDF or key source has no table; add its value to
-   `oca_kdf_status()` or `oca_key_source_status()` the same way.
+   tables fix. A signature row also names the hash the algorithm signs a
+   digest of, after its type, or `SIGNS_THE_MESSAGE` when it signs the message
+   itself. The library hands the verifier the manifest's digest when the
+   manifest names that hash, and `tests/test_oca_build_config_code_points.py`
+   holds each row to the packer's `CLASSIC_SIGNATURE_HASH_TYPES`. A KDF or key
+   source has no table; add its value to `oca_kdf_status()` or
+   `oca_key_source_status()` the same way.
 4. **A hash wider than 48 bytes** raises `OCA_HASH_MAX_DIGEST_SIZE` in
-   `lib/algorithms.h`, the width of every digest buffer. It cannot pass the
-   64-byte hash fields, and a row wider than it stops the build.
+   `lib/oca_validator.h`, the width of every digest buffer, the validation
+   context's among them. It cannot pass the 64-byte hash fields, and a row
+   wider than it stops the build.
 5. **An algorithm with a DER form** shares its `[der]` switch: add its setting
    to that switch's `requires` in `gen_config.py`, and give its row the
    switch's DER macro from `lib/algorithms.c`.
@@ -407,7 +413,7 @@ upon on the current boot path is rejected too.
 | manifest format (magic) | `OCAC` (classic), `OCAP` (PQC) | one library parses both; magic selects the path |
 | `manifest_hash_type` | SHA2-256 (`0x01`), SHA2-384 (`0x02`) | computed by the host `hash` callback, and compared over the whole digest of the type named: 32 or 48 bytes. Each can be turned off in `[hash]`; one that is, and any other digest the format defines, is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED` before anything is hashed, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
 | `payload_hash_type` | SHA2-256 (`0x01`), SHA2-384 (`0x02`) | covers `payload_hash`, the chain and every TOC entry hash. It is judged by its own value: the library does not require it to be the manifest's hash type, though the packer writes one hash for both. Refused like `manifest_hash_type` when a payload is declared, by `oca_validate_manifest()` before the signature and again at the payload stage. `payload_hash` and `payload_hash_chain` must be zero past the digest, as `manifest_hash` must, or the payload is refused with `OCA_FAIL_PAYLOAD_HASH` or `OCA_FAIL_PAYLOAD_HASH_CHAIN` |
-| `signature_type_classic` | RSA-3072-PKCS#1v1.5-SHA256 (`0x01`), ECDSA-P256-SHA256 (`0x05`), ECDSA-P384-SHA384 (`0x06`) | the primitive is passed to the host `verify_signature` callback; the callback owns the math. Under secure boot, any other algorithm the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
+| `signature_type_classic` | RSA-3072-PKCS#1v1.5-SHA256 (`0x01`), ECDSA-P256-SHA256 (`0x05`), ECDSA-P384-SHA384 (`0x06`) | the primitive is passed to the host `verify_signature` callback; the callback owns the math. It is handed the digest the `hash` callback computed for `manifest_hash`, when `manifest_hash_type` is the hash the algorithm signs a digest of, and the signed region alone otherwise. Under secure boot, any other algorithm the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
 | `signature_encoding_classic` / `public_key_encoding_classic` | raw (`0x02`); ASN.1 DER (`0x01`) for RSA public keys and ECDSA signatures | each DER encoding can be turned off in `[der]`, after which it is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`; DER for any other value is `OCA_FAIL_CRYPTO_FIELD_SIZE`. An integrator encoding (`0xF0`–`0xFF`) is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, any other value with `OCA_FAIL_ALGORITHM_RESERVED`. Under secure boot, every key and signature field of an enforced class must be zero past its declared size, or the manifest is refused with `OCA_FAIL_CRYPTO_FIELD_SIZE` |
 | `secure_boot_control` signature classes | classical, PQC, or both (hybrid) | under secure boot at least one class must be set, and the PQC class only on an `OCAP` manifest (else `OCA_FAIL_SIGNATURE_CLASS_CONTROL`); each enforced class's key is authorized against its own anchor family, and a hybrid manifest needs both signatures to verify |
 | `signature_type_pqc` | ML-DSA-87 (`0x33`) | pure FIPS 204 over the signed region, empty context; the host `verify_signature` callback owns the math. ML-DSA-44 / -65 and SLH-DSA are refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value (including `0x41` / `0x42`, held for FN-DSA) with `OCA_FAIL_ALGORITHM_RESERVED` |

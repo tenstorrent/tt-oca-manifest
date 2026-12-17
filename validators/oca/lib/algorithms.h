@@ -66,6 +66,9 @@ enum oca_der_support {
  */
 typedef struct oca_signature_algorithm {
     uint8_t           type;               /**< The signature_type_* value. */
+    uint8_t           digest_type;        /**< The hash the algorithm signs a digest
+                                               of, as a manifest_hash_type value; 0
+                                               when it signs the message itself. */
     uint16_t          public_key_raw;     /**< Raw public key length. */
     uint16_t          signature_raw;      /**< Raw signature length. */
     oca_der_support_t public_key_der;     /**< Whether a DER public key is accepted. */
@@ -94,6 +97,19 @@ const oca_signature_algorithm_t *oca_signature_algorithm(oca_key_algorithm_t fam
                                                          oca_result_t *status);
 
 /**
+ * @brief The size of the digest a signature algorithm signs.
+ *
+ * Taken from the format's size for the hash the row names, which is the rule
+ * the manifest hash check sizes its digest by, so the two cannot disagree.
+ *
+ * @param[in] algorithm  A row from oca_signature_algorithm().
+ * @return The digest size, in bytes, of the hash the row names; 0 when the
+ *         algorithm signs the message itself, or names a digest wider than
+ *         the digest buffers.
+ */
+size_t oca_signature_digest_size(const oca_signature_algorithm_t *algorithm);
+
+/**
  * @brief Resolve a signature or public-key encoding value against the format.
  *
  * Decides only whether the class defines the encoding at all. Whether the
@@ -112,14 +128,38 @@ const oca_signature_algorithm_t *oca_signature_algorithm(oca_key_algorithm_t fam
 oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t encoding);
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
-/** @brief The largest digest any hash a build can enable produces. */
-#define OCA_HASH_MAX_DIGEST_SIZE 48u
-
 /* A digest is compared within its hash field, and the field is padded past it,
  * so no digest may be wider than the field. */
 #if OCA_HASH_MAX_DIGEST_SIZE > OCA_LEN_HASH_FIELD
 #error "OCA_HASH_MAX_DIGEST_SIZE exceeds OCA_LEN_HASH_FIELD, the width of the hash fields digests are stored in"
 #endif
+
+/**
+ * @brief What every byte of the manifest digest buffer holds until the hash
+ *        callback writes it.
+ *
+ * Not zero. A verifier handed this value in place of a digest refuses the
+ * signature, where ECDSA accepts a signature forged for an all-zero digest
+ * from the public key alone.
+ */
+#define OCA_DIGEST_UNWRITTEN_BYTE 0xA5u
+
+/**
+ * @brief Mark a digest buffer as not yet written.
+ *
+ * Stored through a volatile pointer, so the compiler neither drops the stores
+ * as dead before the callback's own, nor turns the loop into a memset() call
+ * this freestanding library does not provide.
+ *
+ * @param[out] digest  A buffer of OCA_HASH_MAX_DIGEST_SIZE bytes.
+ */
+static inline void oca_digest_mark_unwritten(uint8_t *digest)
+{
+    volatile uint8_t *out = digest;
+    for (size_t i = 0u; i < OCA_HASH_MAX_DIGEST_SIZE; ++i) {
+        out[i] = OCA_DIGEST_UNWRITTEN_BYTE;
+    }
+}
 
 /** @brief The format's rules for one digest algorithm. */
 typedef struct oca_hash_algorithm {

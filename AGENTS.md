@@ -38,7 +38,7 @@ them for keywords — a partial read costs far more time than a full one.
 |---|---|
 | `README.md` | The manifest variants, installation, packing, YAML config field reference, signing authorities, secure boot, test organization |
 | `validators/oca/README.md` | Validator layout, build targets, the build configuration and its settings, the producer/consumer lock-step gates and what to do when you add a field |
-| `validators/oca/INTEGRATION.md` | Building a consumer on the library: vendoring, configuring the build, the callback table, entry points, the staged boot flow, reaching the plaintext payload, walking the TOC, secure-boot device state, enabling PQC secure boot, upgrading to 0.7 |
+| `validators/oca/INTEGRATION.md` | Building a consumer on the library: vendoring, configuring the build, the callback table, the digest handed to the verifier, entry points, the staged boot flow, reaching the plaintext payload, walking the TOC, secure-boot device state, enabling PQC secure boot, upgrading to 0.7 |
 | [OCA boot manifest specification](https://www.openchipletatlas.org/specifications/oca/latest) | The format specification itself — the authority the producer and validator both implement. Owned and published by the Open Chiplet Atlas project, not maintained in this repository |
 | `validators/oca/lib/oca_validator.h` | The sole public C header; the API contract and every result code |
 | `src/oca/constants.py` | OCA offsets, lengths and enums — the **source of truth** the C layout headers mirror |
@@ -329,13 +329,18 @@ which has produced wrong test verdicts before.
 
 Vendor `validators/oca/lib/` — and only that directory — into the target firmware project.
 `test/` is host harness and must never reach silicon. `INTEGRATION.md` is the authority on the
-callback table, entry points and the staged flow; two layering rules are worth stating here
+callback table, entry points and the staged flow; these layering rules are worth stating here
 because they are easy to get backwards:
 
 - **A crypto callback is pure crypto.** The decryption stub receives a secret *value* and does
   the cipher operation. It does not resolve selectors and does not police invariants.
 - **The library enforces the common invariants** — AES block alignment, block modes only — so
   every consumer gets them without reimplementing them.
+- **The library hashes the signed region once, through `hash`.** `verify_signature` is handed
+  that digest when the manifest's hash is the one its signature is over, and the region alone
+  otherwise. The digest is the one the callback computed, never the `manifest_hash` field,
+  which lies outside the signed region. `INTEGRATION.md`, "The digest the verifier is
+  handed", states what the library guarantees and what it asks of both callbacks.
 - **The ingesting application resolves index selectors.** `shared_secret_select` (1 to 8; the
   library refuses every other value as reserved) is resolved to a concrete secret by the
   integrator before crypto is invoked.
@@ -705,6 +710,7 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | `oca-combined` treated as a third manifest variant | It is a packaging mode that places already-built bundles; only `oca-classic` and `oca-pqc` are formats |
 | Two builds of the same PQC-signed config differ | Expected. ML-DSA signing is hedged, so the PQC signature value — `signature_size_pqc` bytes from OCA-PQC offset 6495, 4627 for ML-DSA-87 — varies between builds. Compare with `oca_fixtures.manifest_reader.mask_pqc_signature` and verify the signature instead — see "Deterministic and reproducible output" |
 | A config is rejected naming `manifest_hash_type` or `payload_hash_type` | The packer writes one hash for a bundle: the one its classical signature is over, SHA2-384 for ECDSA P-384 and SHA2-256 for RSA-3072 and ECDSA P-256, and the payload's hashes follow the manifest's. Remove the field, or state the value the message names. `README.md`, "Manifest and payload hashes", has the table |
+| `verify_signature` is handed `message->digest == NULL` for a classical signature | The manifest's `manifest_hash_type` is not the hash the signature is over, the manifest hash check was given no context or a different one, or the digest was all zero. The packer never writes the first. Hash `message->region` in the callback, or return `OCA_FAIL_CALLBACK_UNAVAILABLE` on a part that cannot |
 | A build refuses every ECDSA P-384 bundle with `ALGORITHM_NOT_ENABLED` although `ecdsa_p384_sha384` is on | The packer hashes a P-384 bundle with SHA2-384, and the build's configuration leaves `[hash] sha2_384` out. A switch left out is off |
 | A config is rejected over a signing field after setting `secure_boot: 0` or `secure_boot_classic: 0` | A signing field of a class that is off describes a signature the manifest will not carry, so the packer rejects it by name — a `0` or empty value included, since that still names the field; with secure boot off, both classes are. Remove it, or turn the class on. The two ROOT-key revocation bitmaps are not signing fields and may ride on any secure manifest |
 | Loading the ML-DSA-87 key fails with "this cryptography build cannot sign with ML-DSA-87" | The installed `cryptography` has no ML-DSA. Install 48.0.0 or later from its wheels, which bundle a new enough OpenSSL |

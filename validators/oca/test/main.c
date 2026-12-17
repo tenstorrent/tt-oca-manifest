@@ -505,6 +505,7 @@ int main(int argc, char **argv)
      * substituting flags for silicon binds them once, here. */
     cli_hwid_bind(&opt);
     openssl_decrypt_bind(&opt);
+    openssl_verify_bind(&opt);
     g_cli_opt = &opt;
 
     oca_callbacks_t cb;

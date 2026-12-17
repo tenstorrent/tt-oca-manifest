@@ -69,10 +69,20 @@ static inline uint64_t oca_le_u64(const uint8_t *p)
 }
 
 #if !OCA_CFG_SECURE_BOOT_DISABLED
-/** @brief One signature class's signature and public key, as checked. */
+/**
+ * @brief One signature class's signing description, as checked.
+ *
+ * The signature and the public key, and the digest the class's algorithm
+ * signs, which decides whether the verifier can be handed the manifest's.
+ */
 typedef struct oca_class_blobs {
     oca_crypto_blob_t signature;   /**< The class's signature field. */
     oca_crypto_blob_t public_key;  /**< The class's public key field. */
+    oca_hash_type_t   digest_type; /**< The hash the class's algorithm signs a
+                                        digest of; 0 when it signs the message
+                                        itself. */
+    size_t            digest_size; /**< That digest's length in bytes; 0 when
+                                        the algorithm signs the message itself. */
 } oca_class_blobs_t;
 
 /**
@@ -88,14 +98,15 @@ typedef struct oca_class_blobs {
  * holds by then.
  *
  * @p out is emptied before anything is read and filled only on OCA_OK: no
- * bytes, no length and no algorithm. A single fault that skips a caller's
- * refusal therefore hands a callback empty blobs, never fields nothing
+ * bytes, no length, no algorithm and no digest. A single fault that skips a
+ * caller's refusal therefore hands a callback empty blobs, never fields nothing
  * checked.
  *
  * @param[in]  body  Whole variant body.
  * @param[in]  algo  Which class's description to check.
- * @param[out] out   Receives the class's signature and public key blobs on
- *                   OCA_OK, and empty blobs otherwise. Required.
+ * @param[out] out   Receives the class's signature and public key blobs and
+ *                   the digest its algorithm signs on OCA_OK, and empty blobs
+ *                   and no digest otherwise. Required.
  * @retval OCA_OK                            The description is consistent.
  * @retval OCA_FAIL_MAGIC                    The body names no known variant.
  * @retval OCA_FAIL_UNSUPPORTED_VARIANT      The body's variant is compiled out.

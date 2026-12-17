@@ -253,8 +253,8 @@ once its manifest's signature verifies (see
 The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
-decryption. Measured for rv32imc at `-Os`, that is about 4.4 KB of the default
-build's 12.7 KB. The entry points of those checks remain, so code that composes
+decryption. Measured for rv32imc at `-Os`, that is about 4.5 KB of the default
+build's 12.9 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
 in force it has nothing to do and returns `OCA_OK`; while it is in force, it
@@ -346,8 +346,8 @@ not need a callback never touch it, and a check that *does* need one fails with
 
 | Field | What it is | Prototype | Purpose, and why it is a callback | System resources it reaches for you |
 |---|---|---|---|---|
-| `hash` | Message digest | `oca_result_t (*)(oca_hash_type_t type, const uint8_t *msg, size_t msg_len, uint8_t *out_digest, size_t digest_len)` | Every integrity check in the library is built on this one primitive — `manifest_hash` with the manifest's `manifest_hash_type`; `payload_hash`, `payload_hash_chain` and per-image entry hashes with its `payload_hash_type`. The library asks only for a digest its build enables (SHA2-256 and SHA2-384 are the two that can be enabled today), and `digest_len` is always that digest's size, 32 or 48 bytes; a backend without one returns `OCA_FAIL_CALLBACK_UNAVAILABLE`. The library ships no hash implementation, so the target can use its accelerator instead of paying for a software one in ROM. **Required on every path**; `manifest_hash` runs unconditionally and early, so a NULL here fails immediately. | SHA-2 engine or accelerator; whatever DMA/clock/power gating it needs. Software SHA-2 if there is no engine. |
-| `verify_signature` | Signature verification | `oca_result_t (*)(const oca_crypto_blob_t *signature, const oca_crypto_blob_t *public_key, const uint8_t *signed_region, size_t signed_region_len)` | The library's only authenticity primitive — it establishes trust in the signed region, and transitively in every digest that region carries. Invoked once per signature class the manifest enforces: a hybrid manifest produces one classical call and one PQC call, and both must verify. This library composes and enforces the AND result of the two signatures. Algorithm and encoding vary (classical: RSA-3072 PKCS#1 v1.5 with SHA-256, ECDSA P-256 with SHA-256 or ECDSA P-384 with SHA-384, DER or raw; PQC: ML-DSA-87 today, raw only) so the `oca_crypto_blob_t` descriptors tell you which, and `key_algorithm` names the family. Each blob's `length` is its validated size; read no further than it, and parse a DER value within it — a DER public key must occupy exactly `length` bytes, and a DER ECDSA signature, whose `length` is its algorithm's maximum (72 bytes for P-256, 104 for P-384), may be followed only by zero bytes up to it. A raw ECDSA key is the uncompressed point `0x04 || X || Y` and a raw signature is `r || s`, each value one coordinate wide: 32 bytes for P-256 and 48 for P-384. Hash `signed_region` with the digest the primitive names, never with another's: a P-384 signature is over SHA-384. For ML-DSA-87 the contract is pure FIPS 204 ML-DSA.Verify over `signed_region` exactly as given, with the empty context: no pre-hash and no HashML-DSA (an engine that takes μ computes it as [Enabling PQC secure boot](#enabling-pqc-secure-boot) shows). The key is the raw 2592-byte FIPS 204 public-key encoding and the signature the raw 4627-byte signature encoding. The library performs none of this cryptography. A backend without a PQC implementation returns `OCA_FAIL_CALLBACK_UNAVAILABLE` for `OCA_KEY_ALGO_PQC` and the manifest fails closed. Required under secure boot. | Public-key accelerator or bignum unit; constant-time modular arithmetic; any key-format parsing (DER) you need; a PQC signature engine or software implementation (ML-DSA today) for the PQC class. |
+| `hash` | Message digest | `oca_result_t (*)(oca_hash_type_t type, const uint8_t *msg, size_t msg_len, uint8_t *out_digest, size_t digest_len)` | Every integrity check in the library is built on this one primitive — `manifest_hash` with the manifest's `manifest_hash_type`; `payload_hash`, `payload_hash_chain` and per-image entry hashes with its `payload_hash_type`. The library asks only for a digest its build enables (SHA2-256 and SHA2-384 are the two that can be enabled today), and `digest_len` is always that digest's size, 32 or 48 bytes; a backend without one returns `OCA_FAIL_CALLBACK_UNAVAILABLE`. The library ships no hash implementation, so the target can use its accelerator instead of paying for a software one in ROM. The digest it computes for `manifest_hash` is also the one a classical signature is verified against, so write the whole digest or return a failure. **Required on every path**; `manifest_hash` runs unconditionally and early, so a NULL here fails immediately. | SHA-2 engine or accelerator; whatever DMA/clock/power gating it needs. Software SHA-2 if there is no engine. |
+| `verify_signature` | Signature verification | `oca_result_t (*)(const oca_crypto_blob_t *signature, const oca_crypto_blob_t *public_key, const oca_signed_message_t *message)` | The library's only authenticity primitive — it establishes trust in the signed region, and transitively in every digest that region carries. Invoked once per signature class the manifest enforces: a hybrid manifest produces one classical call and one PQC call, and both must verify. This library composes and enforces the AND result of the two signatures. Algorithm and encoding vary (classical: RSA-3072 PKCS#1 v1.5 with SHA-256, ECDSA P-256 with SHA-256 or ECDSA P-384 with SHA-384, DER or raw; PQC: ML-DSA-87 today, raw only) so the `oca_crypto_blob_t` descriptors tell you which, and `key_algorithm` names the family. Each blob's `length` is its validated size; read no further than it, and parse a DER value within it — a DER public key must occupy exactly `length` bytes, and a DER ECDSA signature, whose `length` is its algorithm's maximum (72 bytes for P-256, 104 for P-384), may be followed only by zero bytes up to it. A raw ECDSA key is the uncompressed point `0x04 || X || Y` and a raw signature is `r || s`, each value one coordinate wide: 32 bytes for P-256 and 48 for P-384. A classical signature is over a digest of the signed region, under the hash the primitive names: SHA-384 for P-384, never another's. When `message->digest` is not NULL it is that digest, as your `hash` callback computed it for `manifest_hash`; verify against it and do not hash the region again. When it is NULL, hash `message->region` yourself (see [The digest the verifier is handed](#the-digest-the-verifier-is-handed)). For ML-DSA-87 the contract is pure FIPS 204 ML-DSA.Verify over `message->region` exactly as given, with the empty context: no pre-hash and no HashML-DSA (an engine that takes μ computes it as [Enabling PQC secure boot](#enabling-pqc-secure-boot) shows). The key is the raw 2592-byte FIPS 204 public-key encoding and the signature the raw 4627-byte signature encoding. The library performs none of this cryptography. A backend without a PQC implementation returns `OCA_FAIL_CALLBACK_UNAVAILABLE` for `OCA_KEY_ALGO_PQC` and the manifest fails closed. Required under secure boot. | Public-key accelerator or bignum unit; constant-time modular arithmetic; any key-format parsing (DER) you need; a PQC signature engine or software implementation (ML-DSA today) for the PQC class. |
 | `decrypt_payload` | Payload key derivation + decryption | `oca_result_t (*)(const oca_decrypt_input_t *in, const uint8_t **out_plaintext, size_t *out_plaintext_len)` | Takes the input key from `in->key_source` — for the pre-shared source, resolving `in->secret_select` against your key store — derives the payload key over `in->kdf_input` with `in->kdf`, and decrypts with `in->cipher`; today the SP 800-108r1 CTR-HMAC-SHA-256 KDF and AES-CBC, stripping PKCS#7. It is a callback because **the provisioned secret is**: the library must never hold key material. Everything the operation reads is a named field on `in` — including the cipher and the secret index — so it never re-reads the manifest. The selector is an INDEX, never a secret: no key material crosses this boundary in either direction. Invoked only after the ciphertext's `payload_hash` verifies. Required only for encrypted payloads. | AES engine (CBC, 128/256-bit); HMAC-SHA-256 for the KDF; the **key store** holding the pre-shared secret — fuses, OTP, a key vault, or a derived-key slot the CPU cannot read. |
 | `get_identity_bytes` | Silicon identity readback | `oca_hw_result_t (*)(oca_id_kind_t field, uint8_t out[32])` | Supplies the chiplet / package / system ID the manifest is checked against, per `selector_bits`. The library holds no device state, so these can only come from silicon. Returning `OCA_HW_UNAVAILABLE` is a hard failure, never a silent pass. Required when the matching selector bit is set. | Identity fuses, OTP, ID ROM, or an ID register block. |
 | `get_lifecycle_state` | Lifecycle readback | `oca_hw_result_t (*)(oca_lifecycle_level_t level, oca_lifecycle_token_t *out_state)` | Reports the device's current lifecycle state so the manifest's permitted-state mask can be enforced. Same reasoning as identity: device state the library cannot see. Required when the lifecycle selector bit is set. | Lifecycle-state fuses or the lifecycle controller. |
@@ -460,6 +460,77 @@ twelve callbacks with no business touching it.
 Each callback now receives exactly what its operation reads. Nothing else was
 lost: the pointer only ever moved something you already had from one place in
 your image to another.
+
+### The digest the verifier is handed
+
+A classical signature is over a digest of the signed region, and `manifest_hash`
+is a digest of the same bytes. When a manifest uses one hash for both, the
+library hashes the region once. `oca_check_manifest_hash()` keeps the digest
+your `hash` callback computed, and `oca_check_signature()` hands it to
+`verify_signature` in `message->digest`:
+
+```c
+oca_result_t my_verify(const oca_crypto_blob_t *signature,
+                       const oca_crypto_blob_t *public_key,
+                       const oca_signed_message_t *message)
+{
+    if (signature->key_algorithm == OCA_KEY_ALGO_PQC) {
+        /* ML-DSA signs the region itself. Its digest is always NULL. */
+        return my_ml_dsa_verify(signature, public_key,
+                                message->region, message->region_len);
+    }
+    if (message->digest == NULL) {
+        /* No digest to verify against. Hash message->region here with the
+         * hash the primitive names, or refuse as this part does. */
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    return my_verify_digest(signature, public_key,
+                            message->digest, message->digest_len);
+}
+```
+
+`message->digest` is not NULL when three things hold:
+
+- the signature's algorithm signs a digest, which every classical one does;
+- the manifest's `manifest_hash_type` is the hash that algorithm signs a digest
+  of: SHA2-256 for RSA-3072 and ECDSA P-256, SHA2-384 for ECDSA P-384;
+- `oca_check_manifest_hash()` recorded the digest in the context the signature
+  check is given. `oca_validate_manifest()` and `oca_validate()` do this
+  themselves. A sequence composed by hand passes the same context to both.
+
+The packer writes one hash for a bundle, so every bundle it signs classically
+meets the second. A manifest from other tooling may not, and the library
+accepts it when the build enables both hashes: `message->digest` is then NULL,
+and the callback hashes the region or refuses. A part with one hash engine
+refuses, as above, or builds with only that hash in `[hash]`, where the library
+refuses the manifest earlier, with `OCA_FAIL_ALGORITHM_NOT_ENABLED`.
+
+What the library holds itself to:
+
+- **The digest is the one your callback computed, never the `manifest_hash`
+  field.** That field lies outside the signed region, so its author chooses it.
+- **A digest of all zero is never handed over.** It is what a buffer nothing
+  wrote holds, and ECDSA accepts a signature forged for it from the public key
+  alone. The callback is handed the region instead.
+- **No digest outlives its validation.** `oca_validation_context_init()` and
+  `oca_check_manifest_hash()` clear the record, and the hash check sets it only
+  after the digest has matched. A check that refuses leaves none.
+- **The digest buffer never starts as zeros.** It is filled with a fixed
+  non-zero byte before your `hash` callback is asked to write it. A callback
+  that reports success without writing leaves that value, and a verifier
+  handed it refuses the signature.
+
+What that asks of your code:
+
+- **`hash` writes the whole digest or returns a failure.** A digest it leaves
+  partly written is partly that fixed byte, and the signature then fails.
+- **`verify_signature` holds `digest_len` to its primitive's digest size**, 32
+  or 48 bytes, and refuses any other. Never verify against a digest of zero
+  length: that is the all-zero case again.
+- **One context for one validation, initialized first.** A context reused
+  without `oca_validation_context_init()` still holds the earlier manifest's
+  digest, as it holds its other flags. The digest lives in the context, so the
+  context must outlive the signature check and nothing else may write it.
 
 ## Choosing an entry point
 
@@ -1167,8 +1238,9 @@ your backend does not implement returns `OCA_FAIL_CALLBACK_UNAVAILABLE`.
 ML-DSA-87 (`OCA_PRIMITIVE_ML_DSA_87`) is the PQC algorithm the library accepts
 today. Its contract:
 
-- pure FIPS 204 ML-DSA.Verify, with the empty context, over `signed_region`
-  exactly as passed — bytes `[0, 5903)` of the body. No pre-hash: a
+- pure FIPS 204 ML-DSA.Verify, with the empty context, over `message->region`
+  exactly as passed — bytes `[0, 5903)` of the body. `message->digest` is
+  always NULL for a PQC signature. No pre-hash: a
   HashML-DSA signature, or one made over a digest of the region, must fail;
 - read the key and the signature to their blobs' `length` — 2592 and 4627
   bytes for ML-DSA-87, both raw FIPS 204 encodings. The library has already
@@ -1349,14 +1421,29 @@ Changes an existing integration should check. Most show only at run time.
   or a DER the algorithm does not define. A configuration can also turn off
   DER RSA keys or DER ECDSA signatures. The posture check reports an undefined
   type as `ALGORITHM_RESERVED` too.
+- **`verify_signature` takes the message as a structure, with a digest.** Its
+  last two arguments, the signed region and its length, are replaced by a
+  `const oca_signed_message_t *`. The region and its length are
+  `message->region` and `message->region_len`. `message->digest` is new: the
+  digest your `hash` callback computed for `manifest_hash`, when it is the one
+  the signature is over. A backend that ignores it and hashes the region still
+  verifies correctly, and hashes the manifest twice. See
+  [The digest the verifier is handed](#the-digest-the-verifier-is-handed).
+- **`oca_check_manifest_hash()` takes the validation context.** It records the
+  digest there for the signature check. Pass the context you pass the other
+  checks, or NULL to keep no digest. A sequence composed by hand that calls it
+  before `oca_determine_secure_boot()` needs no other change: the determination
+  leaves the record alone.
+- **The validation context holds a digest.** It grows by 52 bytes, to 96.
+  `OCA_HASH_MAX_DIGEST_SIZE`, 48, is now in the public header.
 - **ECDSA P-384 is on by default.** `signature_type_classic` `0x06` used to be
   refused by the library. The default configuration now enables it, so
   `verify_signature` is called with `OCA_PRIMITIVE_ECDSA_P384_SHA384`: a raw
-  97-byte point, a raw 96-byte or DER signature, and SHA-384 over the signed
-  region. A backend that treats every ECDSA blob as P-256 must handle the new
-  primitive or return a failure for it. To keep refusing it in the library,
-  leave `ecdsa_p384_sha384` out of `[signature_classic]` in your configuration
-  file. A file written before this setting existed already does.
+  97-byte point, a raw 96-byte or DER signature, and a SHA-384 digest of the
+  signed region. A backend that treats every ECDSA blob as P-256 must handle
+  the new primitive or return a failure for it. To keep refusing it in the
+  library, leave `ecdsa_p384_sha384` out of `[signature_classic]` in your
+  configuration file. A file written before this setting existed already does.
 - **Declared algorithms are checked.** A `manifest_hash_type` or
   `payload_hash_type` the build does not enable, and on an encrypted payload a
   cipher, key derivation function or input-key source it does not enable, is

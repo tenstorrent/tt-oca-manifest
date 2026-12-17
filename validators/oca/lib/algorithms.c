@@ -27,30 +27,38 @@
 #define ECDSA_SIGNATURE_DER \
     (OCA_CFG_DER_ECDSA_SIGNATURE ? OCA_DER_ENABLED : OCA_DER_DISABLED)
 
-/** The classical signature algorithms this build enables. */
+/** @brief A row's digest type for an algorithm that signs the message itself. */
+#define SIGNS_THE_MESSAGE 0x00u
+
+/** The classical signature algorithms this build enables. Each signs a digest
+ *  of the message, under the hash its row names after its type. */
 static const oca_signature_algorithm_t CLASSICAL_SIGNATURES[] = {
 #if OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256
     /* Raw key: big-endian modulus (384) || big-endian exponent (4). */
-    { 0x01u, 388u, 384u, RSA_PUBLIC_KEY_DER, OCA_DER_UNDEFINED, 0u },
+    { 0x01u, OCA_HASH_TYPE_SHA2_256, 388u, 384u,
+      RSA_PUBLIC_KEY_DER, OCA_DER_UNDEFINED, 0u },
 #endif
 #if OCA_CFG_SIG_ECDSA_P256_SHA256
     /* Raw key: SEC1 uncompressed point; raw signature: r || s. */
-    { 0x05u, 65u, 64u, OCA_DER_UNDEFINED, ECDSA_SIGNATURE_DER, 72u },
+    { 0x05u, OCA_HASH_TYPE_SHA2_256, 65u, 64u,
+      OCA_DER_UNDEFINED, ECDSA_SIGNATURE_DER, 72u },
 #endif
 #if OCA_CFG_SIG_ECDSA_P384_SHA384
-    { 0x06u, 97u, 96u, OCA_DER_UNDEFINED, ECDSA_SIGNATURE_DER, 104u },
+    { 0x06u, OCA_HASH_TYPE_SHA2_384, 97u, 96u,
+      OCA_DER_UNDEFINED, ECDSA_SIGNATURE_DER, 104u },
 #endif
-    { 0x00u, 0u, 0u, OCA_DER_UNDEFINED, OCA_DER_UNDEFINED, 0u },
+    { 0x00u, SIGNS_THE_MESSAGE, 0u, 0u, OCA_DER_UNDEFINED, OCA_DER_UNDEFINED, 0u },
 };
 
 /** The PQC signature algorithms this build enables. FIPS 204 and FIPS 205 define
  *  no bare ASN.1 structure for a key or signature, so no PQC row has DER. */
 static const oca_signature_algorithm_t PQC_SIGNATURES[] = {
 #if OCA_CFG_SIG_ML_DSA_87
-    { 0x33u, OCA_PQC_ML_DSA_87_PUBLIC_KEY_BYTES, OCA_PQC_ML_DSA_87_SIGNATURE_BYTES,
+    { 0x33u, SIGNS_THE_MESSAGE,
+      OCA_PQC_ML_DSA_87_PUBLIC_KEY_BYTES, OCA_PQC_ML_DSA_87_SIGNATURE_BYTES,
       OCA_DER_UNDEFINED, OCA_DER_UNDEFINED, 0u },
 #endif
-    { 0x00u, 0u, 0u, OCA_DER_UNDEFINED, OCA_DER_UNDEFINED, 0u },
+    { 0x00u, SIGNS_THE_MESSAGE, 0u, 0u, OCA_DER_UNDEFINED, OCA_DER_UNDEFINED, 0u },
 };
 
 /**
@@ -194,6 +202,14 @@ size_t oca_hash_digest_size(const oca_hash_algorithm_t *hash)
     return (size == format_digest_size(hash->type) && size <= OCA_HASH_MAX_DIGEST_SIZE)
         ? size : 0u;
 }
+
+#if !OCA_CFG_SECURE_BOOT_DISABLED
+size_t oca_signature_digest_size(const oca_signature_algorithm_t *algorithm)
+{
+    const size_t size = format_digest_size(algorithm->digest_type);
+    return (size <= OCA_HASH_MAX_DIGEST_SIZE) ? size : 0u;
+}
+#endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 /** The payload ciphers this build enables. */
 static const oca_cipher_algorithm_t CIPHERS[] = {

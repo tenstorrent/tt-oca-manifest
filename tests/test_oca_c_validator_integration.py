@@ -3449,6 +3449,110 @@ def test_cli_refuses_a_sha2_384_digest_declared_as_sha2_256(tmp_path):
                     "MANIFEST_HASH")
 
 
+# ---------------------------------------------------------------------------
+# The digest handed to the verifier
+#
+# The library hands a classical verifier the digest its hash callback computed
+# for manifest_hash, when that hash is the one the signature is over. The
+# reference backend verifies against it and does not hash the signed region
+# again. --verify-from-digest-only makes the backend refuse a classical
+# signature that comes with no digest, as a consumer with no second hash would,
+# so a pass under it is a pass from the handed digest.
+# ---------------------------------------------------------------------------
+
+_DIGEST_ONLY = "--verify-from-digest-only"
+
+# Every signed fixture: the packer writes one hash for a bundle, so each is
+# verified from the digest the library hands over.
+_SIGNED_FIXTURES = [
+    "secure_rsa", "secure_rsa_der", "secure_rsa_e3", "secure_rsa_e3_der", "secure_ecdsa",
+    "secure_ecdsa_p384", "secure_ecdsa_p384_der",
+    "encrypted_aes", "encrypted_aes_ecdsa_p384", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
+    "pqc_secure_rsa", "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa",
+    "pqc_hybrid_ecdsa_p384",
+]
+
+# (fixture, the other hash): a classically signed bundle relabelled to the hash
+# its signature is not over, which the packer refuses to write.
+_MIXED_HASH_BUNDLES = [
+    pytest.param("secure_ecdsa_p384", 0x01, id="p384-over-sha2-256-manifest-hash"),
+    pytest.param("secure_rsa", 0x02, id="rsa-over-sha2-384-manifest-hash"),
+    pytest.param("secure_ecdsa", 0x02, id="p256-over-sha2-384-manifest-hash"),
+]
+
+
+def _with_manifest_hash_type(fixture: str, hash_type: int) -> bytearray:
+    """`fixture` with manifest_hash_type changed and manifest_hash recomputed
+    under it, re-signed so the edit survives the signature check. The signature
+    stays over the digest its own type names."""
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = hash_type
+    _resign_classic(data, fixture)
+    return data
+
+
+def test_every_signed_fixture_is_listed_for_the_digest_tests():
+    """A fixture that asserts secure boot verifies from the handed digest, so a
+    new one joins the list above."""
+    signed = sorted(
+        name[:-len(".yaml")] for name in os.listdir(FIXTURE_DIR)
+        if name.endswith(".yaml")
+        and load_config(os.path.join(FIXTURE_DIR, name)).get("secure_boot"))
+    assert signed == sorted(_SIGNED_FIXTURES)
+
+
+@pytest.mark.parametrize("fixture", _SIGNED_FIXTURES)
+def test_cli_verifies_every_packed_bundle_from_the_handed_digest(fixture):
+    result = _run_cli(["--manifest", _pack_fixture(fixture), *_read_flags(fixture),
+                       _DIGEST_ONLY])
+    _assert_passed(result)
+
+
+@pytest.mark.parametrize("fixture,hash_type", _MIXED_HASH_BUNDLES)
+def test_cli_hashes_the_region_itself_when_the_manifest_hash_is_of_another_type(
+        tmp_path, fixture, hash_type):
+    """The library holds a manifest to no rule between its hash and its
+    signature. It hands over no digest for one where they differ, and the
+    backend hashes the signed region with the signature's own hash. A backend
+    that verifies only from a handed digest refuses the same bundle."""
+    data = _with_manifest_hash_type(fixture, hash_type)
+    flags = _read_flags(fixture)
+    _assert_passed(_run_bundle(tmp_path, data, f"{fixture}_mixed", flags=flags))
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_mixed_digest_only",
+                                flags=[*flags, _DIGEST_ONLY]),
+                    "CALLBACK_UNAVAILABLE")
+
+
+@pytest.mark.parametrize("fixture", ["secure_rsa", "secure_ecdsa", "secure_ecdsa_p384"])
+def test_cli_a_handed_digest_does_not_verify_a_changed_signed_region(tmp_path, fixture):
+    """The digest handed over is the one computed over the bytes in front of
+    the library. A signed byte changed, with manifest_hash recomputed to match,
+    passes the hash check and is refused by the signature, on either path."""
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    _reseal_manifest_hash(data)
+    flags = _read_flags(fixture)
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_changed", flags=flags),
+                    "SIGNATURE")
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_changed_digest_only",
+                                flags=[*flags, _DIGEST_ONLY]),
+                    "SIGNATURE")
+
+
+def test_cli_digest_only_does_not_apply_to_a_pqc_signature(tmp_path):
+    """ML-DSA-87 signs the region itself. It is handed no digest and needs
+    none, so the option leaves it alone."""
+    fixture = "pqc_secure_mldsa"
+    result = _run_cli(["--manifest", _pack_fixture(fixture), *_read_flags(fixture),
+                       _DIGEST_ONLY])
+    _assert_passed(result)
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_SIGNATURE_PQC] ^= 0x01
+    _assert_refused(_run_bundle(tmp_path, data, "mldsa_digest_only",
+                                flags=[*_read_flags(fixture), _DIGEST_ONLY]),
+                    "SIGNATURE")
+
+
 def _encrypted_with(field: str, value: int) -> bytearray:
     """encrypted_aes with one encryption field changed, re-signed so the edit
     survives the integrity and signature checks."""

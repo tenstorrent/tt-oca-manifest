@@ -375,6 +375,8 @@ static oca_result_t check_class_description(const uint8_t *body,
     out->public_key.encoding       = public_key_encoding;
     out->public_key.primitive_type = type;
     out->public_key.key_algorithm  = d->family;
+    out->digest_type               = algorithm->digest_type;
+    out->digest_size               = oca_signature_digest_size(algorithm);
     return OCA_OK;
 }
 
@@ -384,6 +386,8 @@ oca_result_t oca_check_class_description(const uint8_t *body,
 {
     empty_blob(&out->signature);
     empty_blob(&out->public_key);
+    out->digest_type = 0u;
+    out->digest_size = 0u;
     oca_result_t status;
     const oca_variant_t *v = oca_variant_for_body(body, &status);
     if (v == 0) {

@@ -338,7 +338,11 @@ takes the hash of its classical signature.
 
 A consumer accepts only the hashes its build enables. The validator library
 checks each field by its own type and holds a manifest to no rule between the
-two.
+two. It hands the consumer's signature verifier the digest it computed for
+`manifest_hash` when that is the digest the signature is over, which is every
+bundle this packer signs classically; see
+[validators/oca/INTEGRATION.md](validators/oca/INTEGRATION.md), "The digest the
+verifier is handed".
 
 ### Payload encryption
 

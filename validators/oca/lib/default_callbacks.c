@@ -22,12 +22,11 @@ oca_result_t oca_default_hash(oca_hash_type_t type,
 oca_result_t oca_default_verify_signature(
     const oca_crypto_blob_t *signature,
     const oca_crypto_blob_t *public_key,
-    const uint8_t *signed_region, size_t signed_region_len)
+    const oca_signed_message_t *message)
 {
     (void)signature;
     (void)public_key;
-    (void)signed_region;
-    (void)signed_region_len;
+    (void)message;
     return OCA_FAIL_CALLBACK_UNAVAILABLE;
 }
 

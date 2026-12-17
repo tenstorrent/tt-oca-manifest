@@ -74,6 +74,7 @@ SECURE_BOOT_ONLY = {
     "commit_revocation_for_family", "padding_is_dirty", "required_size", "empty_blob",
     "check_class_description", "oca_check_class_description", "oca_signature_algorithm",
     "oca_encoding_status", "classical_signature_defined", "pqc_signature_defined",
+    "oca_signature_digest_size",
     "oca_secure_boot_confirm_classes", "check_encrypted_payload",
 }
 

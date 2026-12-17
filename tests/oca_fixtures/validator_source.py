@@ -17,8 +17,10 @@ VALIDATOR_PARSER = os.path.join(_LIB, "parser.c")
 VALIDATOR_ALGORITHMS = os.path.join(_LIB, "algorithms.c")
 
 _TABLES = {"classic": "CLASSICAL_SIGNATURES", "pqc": "PQC_SIGNATURES"}
+# A row: its type, the hash it signs a digest of, the raw key and signature
+# lengths, then how it treats DER for each.
 _ROW = re.compile(
-    r"\{\s*(?P<type>0x[0-9A-Fa-f]+)u,\s*[^,]+,\s*[^,]+,\s*"
+    r"\{\s*(?P<type>0x[0-9A-Fa-f]+)u,\s*\w+,\s*[^,]+,\s*[^,]+,\s*"
     r"(?P<public_key_der>\w+),\s*(?P<signature_der>\w+),")
 
 

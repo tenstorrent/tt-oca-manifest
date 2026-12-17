@@ -12,6 +12,7 @@
 
 #include "oca_validator.h"
 
+#include "algorithms.h"
 #include "identity.h"
 #include "lifecycle.h"
 #include "oca_layout.h"
@@ -201,6 +202,8 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_posture_met             = OCA_SECURE_FALSE;
     ctx->secure_boot_authenticated           = OCA_SECURE_FALSE;
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
+    ctx->manifest_digest_type                = 0u;
+    oca_digest_mark_unwritten(ctx->manifest_digest);
 }
 
 /* ------------------------------------------------------------------ */
@@ -278,8 +281,10 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      *
      * This is NOT a trust boundary. manifest_hash sits in the unsigned tail, so
      * anyone editing the manifest recomputes it freely — it catches corruption,
-     * not tampering. Authenticity is established by oca_check_signature below. */
-    r = oca_check_manifest_hash(body, cb);
+     * not tampering. Authenticity is established by oca_check_signature below.
+     * The digest computed here is kept in the context for it: the verifier is
+     * handed that digest, and never the manifest_hash field. */
+    r = oca_check_manifest_hash(body, cb, vctx);
     if (r != OCA_OK) return r;
 
     /* Structural statements about the manifest's own fields, decided from the
