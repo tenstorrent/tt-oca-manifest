@@ -7395,6 +7395,68 @@ static const struct {
 static const size_t CLASSICAL_SIGNER_COUNT =
     sizeof CLASSICAL_SIGNERS / sizeof CLASSICAL_SIGNERS[0];
 
+/* IMPLEMENTED_HASHES is the library's hash table. Every type the library has a
+ * row for is listed as enabled, at the row's digest size, and a listed type
+ * with no row is one this build leaves off. A hash given a row and left out of
+ * the list fails here, where every test that walks the list would skip it. */
+TEST(test_the_hash_list_is_the_librarys_hash_table)
+{
+    for (unsigned type = 0u; type <= 0xFFu; ++type) {
+        oca_result_t status = OCA_OK;
+        const oca_hash_algorithm_t *row = oca_hash_algorithm((oca_hash_type_t)type, &status);
+        const void *listed = NULL;
+        for (size_t i = 0u; i < IMPLEMENTED_HASH_COUNT; ++i) {
+            if (IMPLEMENTED_HASHES[i].type != type) {
+                continue;
+            }
+            listed = &IMPLEMENTED_HASHES[i];
+            if (row != NULL) {
+                ASSERT_TRUE(IMPLEMENTED_HASHES[i].enabled);
+                ASSERT_EQ_INT(row->digest_size, IMPLEMENTED_HASHES[i].digest_size);
+            } else {
+                ASSERT_TRUE(!IMPLEMENTED_HASHES[i].enabled);
+                ASSERT_EQ_INT(status, OCA_FAIL_ALGORITHM_NOT_ENABLED);
+            }
+        }
+        if (row != NULL) {
+            ASSERT_TRUE(listed != NULL);
+        }
+    }
+}
+
+#if CFG_SECURE_BOOT
+/* CLASSICAL_SIGNERS is the library's classical signature table, held the same
+ * way: each row is listed as enabled with its raw sizes and the hash it signs
+ * a digest of, and a listed type with no row is one this build leaves off. */
+TEST(test_the_signer_list_is_the_librarys_classical_signature_table)
+{
+    for (unsigned type = 0u; type <= 0xFFu; ++type) {
+        oca_result_t status = OCA_OK;
+        const oca_signature_algorithm_t *row =
+            oca_signature_algorithm(OCA_KEY_ALGO_CLASSIC, (oca_primitive_type_t)type, &status);
+        const void *listed = NULL;
+        for (size_t i = 0u; i < CLASSICAL_SIGNER_COUNT; ++i) {
+            if (CLASSICAL_SIGNERS[i].type != type) {
+                continue;
+            }
+            listed = &CLASSICAL_SIGNERS[i];
+            if (row != NULL) {
+                ASSERT_TRUE(CLASSICAL_SIGNERS[i].enabled);
+                ASSERT_EQ_INT(row->signature_raw, CLASSICAL_SIGNERS[i].signature_size);
+                ASSERT_EQ_INT(row->public_key_raw, CLASSICAL_SIGNERS[i].public_key_size);
+                ASSERT_EQ_INT(row->digest_type, CLASSICAL_SIGNERS[i].digest_type);
+            } else {
+                ASSERT_TRUE(!CLASSICAL_SIGNERS[i].enabled);
+                ASSERT_EQ_INT(status, OCA_FAIL_ALGORITHM_NOT_ENABLED);
+            }
+        }
+        if (row != NULL) {
+            ASSERT_TRUE(listed != NULL);
+        }
+    }
+}
+#endif /* CFG_SECURE_BOOT */
+
 /* Whether the build enables a classical algorithm together with the hash it
  * signs a digest of: the pairs a digest can be handed over for. */
 #define CFG_SIGNER_WITH_ITS_HASH \
@@ -10427,6 +10489,12 @@ int main(int argc, char **argv)
                 test_authorization_presents_the_key_the_verifier_receives);
     RUN_TEST_IF(CFG_PQC && CFG_RSA && CFG_ML_DSA_87,
                 test_hybrid_signature_verifies_both_classes);
+    RUN_TEST(test_the_hash_list_is_the_librarys_hash_table);
+#if CFG_SECURE_BOOT
+    RUN_TEST(test_the_signer_list_is_the_librarys_classical_signature_table);
+#else
+    NOT_RUN(CFG_SECURE_BOOT, test_the_signer_list_is_the_librarys_classical_signature_table);
+#endif
     RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
                 test_the_verifier_is_handed_the_digest_its_signature_is_over);
     RUN_TEST_IF(CFG_PQC && CFG_ML_DSA_87, test_a_pqc_verifier_is_handed_no_digest);
