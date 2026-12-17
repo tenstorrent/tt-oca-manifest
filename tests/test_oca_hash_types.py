@@ -22,7 +22,7 @@ import pytest
 from oca_fixtures.manifest_reader import classic_signature_valid, signed_region
 from tt_boot_manifest.oca import constants as oca_consts
 from tt_boot_manifest.oca import entry as oca_entry
-from tt_boot_manifest.oca.validators import OcaConfigError
+from tt_boot_manifest.oca.validators import OcaConfigError, validate_and_normalize_oca_classic
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 KEYS = os.path.join(PROJECT_ROOT, "tests", "signing_keys")
@@ -226,6 +226,21 @@ def test_an_encrypted_payload_is_hashed_with_the_bundles_hash(
     assert field(body, oca_consts.OFF_MANIFEST_HASH) == hash_field(manifest_digest)
     assert [path.name for path in output.parent.glob("encrypt_inputs_*.json")] \
         == [f"encrypt_inputs_{manifest_digest.hex()[-8:]}.json"]
+
+
+@pytest.mark.parametrize("signature_type", [0x00, 0x02, 0x07, 0xF0])
+def test_a_signature_type_the_packer_does_not_sign_is_refused_by_name(tmp_path, signature_type):
+    """The manifest's hash is chosen from the signature type, so a type the
+    packer has no hash for is refused there, naming the field, whether or not
+    the deferred-feature check ran first. Zero passes that check: it reads a
+    zero as no type stated."""
+    config = signed_config(tmp_path, signature_type, "rsa_private_key.f4.pem")
+    with pytest.raises(OcaConfigError) as refused:
+        validate_and_normalize_oca_classic(dict(config))
+    assert refused.value.field_name == "signature_type"
+    with pytest.raises(OcaConfigError) as refused:
+        oca_entry.pack_oca_bundle(dict(config))
+    assert refused.value.field_name == "signature_type"
 
 
 def test_the_signature_types_and_the_hash_table_agree():

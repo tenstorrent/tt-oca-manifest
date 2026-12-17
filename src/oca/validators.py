@@ -750,7 +750,15 @@ def _normalize_hash_types(config: Dict[str, Any], out: Dict[str, Any],
     signed_with = None
     if sb_classic:
         signature_type = int(config["signature_type"])
-        signed_with = oca_consts.CLASSIC_SIGNATURE_HASH_TYPES[signature_type]
+        signed_with = oca_consts.CLASSIC_SIGNATURE_HASH_TYPES.get(signature_type)
+        if signed_with is None:
+            signs = ", ".join(f"{value:#04x}" for value in
+                              sorted(oca_consts.CLASSIC_SIGNATURE_HASH_TYPES))
+            raise OcaConfigError(
+                f"signature_type {signature_type:#04x} is not a classical signature type "
+                f"the packer signs with; it signs with {signs}",
+                field_name="signature_type",
+            )
 
     if stated_manifest is None:
         manifest_hash_type = (signed_with if signed_with is not None
