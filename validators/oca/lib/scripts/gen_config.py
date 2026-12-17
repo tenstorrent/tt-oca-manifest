@@ -535,6 +535,53 @@ def header_for_config(config_path: str) -> str:
     return render_header(values, os.path.basename(config_path))
 
 
+# The hash each classical signature algorithm signs a digest of, by setting
+# name. The packer hashes a bundle with it.
+SIGNATURE_HASHES = {
+    "signature_classic.rsa_3072_pkcs1v15_sha256": "hash.sha2_256",
+    "signature_classic.ecdsa_p256_sha256": "hash.sha2_256",
+    "signature_classic.ecdsa_p384_sha384": "hash.sha2_384",
+}
+
+# The key derivation functions that compute SHA-256 inside the decryption
+# callback, whatever [hash] enables.
+KDFS_NEEDING_SHA2_256 = ("encryption_kdf.sp800_108_hmac_sha256",)
+
+
+def configuration_notes(values: dict[str, int]) -> list[str]:
+    """What a valid configuration should know about itself: combinations that
+    build and work, and that an integrator has most likely not meant.
+
+    values is what resolve_settings() returns. A note never fails a build: the
+    library accepts any combination of algorithms a configuration enables.
+    """
+    by_name = {setting.name: setting for setting in SETTINGS}
+    on = {name for name, setting in by_name.items()
+          if setting.implemented and values.get(setting.macro) == 1}
+    notes = []
+    for signature, signed_hash in SIGNATURE_HASHES.items():
+        if signature in on and signed_hash not in on:
+            notes.append(
+                f"{signature} is on and {signed_hash} is off: the packer hashes a "
+                f"bundle it signs with {by_name[signature].description} with "
+                f"{by_name[signed_hash].description}, so this build refuses every "
+                f"such bundle")
+    if "hash.sha2_256" not in on:
+        for kdf in KDFS_NEEDING_SHA2_256:
+            if kdf in on:
+                notes.append(
+                    f"{kdf} is on and hash.sha2_256 is off: [hash] governs "
+                    f"manifest_hash_type and payload_hash_type only, and the "
+                    f"decryption callback still computes HMAC-SHA-256 to derive "
+                    f"the payload key")
+    return notes
+
+
+def notes_for_config(config_path: str) -> list[str]:
+    """configuration_notes() for a configuration file. Raises ConfigError."""
+    return configuration_notes(resolve_settings(load_config(config_path)))
+
+
 def settings_for_config(config_path: str) -> dict[str, int]:
     """Every setting's resolved value, by name. Raises ConfigError."""
     document = load_config(config_path)
@@ -650,6 +697,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if write_if_changed(args.out, text):
             print(f"gen_config: wrote {args.out} from {args.config}")
+            for note in notes_for_config(args.config):
+                print(f"gen_config: {args.config}: note: {note}", file=sys.stderr)
     except OSError as exc:
         print(f"gen_config: {args.out}: {exc.strerror or exc}", file=sys.stderr)
         return 2

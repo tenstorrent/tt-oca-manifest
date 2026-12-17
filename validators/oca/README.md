@@ -231,8 +231,8 @@ out — every row from `[secure_boot]` down — is off.
 | `[limits] toc_max_images` | `256` | Cap on payload TOC entries this build will process (exposed to code as `OCA_TOC_MAX_IMAGES`). |
 | `[hardening] recheck_security_version` | `true` | Re-evaluate anti-rollback after the signature verifies (`OCA_RECHECK_SECURITY_VERSION`). |
 | `[secure_boot] disabled` | `false` | Declare a build that verifies no signature, and compile out the code that would. Required when no signature algorithm is on; refused alongside one, or alongside payload encryption. |
-| `[hash] sha2_256` | `true` | Compute SHA2-256 for `manifest_hash_type` and `payload_hash_type`. At least one hash must be on. |
-| `[hash] sha2_384` | `true` | Compute SHA2-384 for `manifest_hash_type` and `payload_hash_type`. The packer hashes every bundle it signs with ECDSA P-384 this way, so a build that verifies P-384 needs this to accept them. |
+| `[hash] sha2_256` | `true` | Compute SHA2-256 for `manifest_hash_type` and `payload_hash_type`. At least one hash must be on. Turning it off does not remove SHA-256 from a part that decrypts payloads: the key derivation is HMAC-SHA-256. |
+| `[hash] sha2_384` | `true` | Compute SHA2-384 for `manifest_hash_type` and `payload_hash_type`. The packer hashes every bundle it signs with ECDSA P-384 this way, so a build that verifies P-384 needs this to accept them; the generator prints a note for a signature algorithm enabled without its hash. |
 | `[signature_classic] rsa_3072_pkcs1v15_sha256` | `true` | Verify RSA-3072, RSASSA-PKCS1-v1_5, SHA-256. |
 | `[signature_classic] ecdsa_p256_sha256` | `true` | Verify ECDSA P-256, SHA-256. |
 | `[signature_classic] ecdsa_p384_sha384` | `true` | Verify ECDSA P-384, SHA-384. |

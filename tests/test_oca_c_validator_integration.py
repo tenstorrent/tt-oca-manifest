@@ -440,11 +440,23 @@ def _asserts_secure_boot(fixture: str) -> bool:
     return bool(load_config(os.path.join(FIXTURE_DIR, f"{fixture}.yaml"))["secure_boot"])
 
 
+def _hashed_with_sha2_256(fixture: str) -> bool:
+    """Whether the packed fixture names SHA2-256, the one hash the hash-only
+    build computes, for both of its hash types."""
+    with open(_pack_fixture(fixture), "rb") as handle:
+        body = handle.read(oca_constants.CLASSIC_VARIANT.body_size)
+    return (body[oca_constants.OFF_MANIFEST_HASH_TYPE] == 0x01
+            and body[oca_constants.OFF_PAYLOAD_HASH_TYPE] == 0x01)
+
+
 def test_the_hash_only_sweep_covers_both_outcomes():
     """The sweep below must hold at least one fixture on each side, or one
     half of it would pass without checking anything."""
     asserting = [fixture for fixture in _FIXTURES if _asserts_secure_boot(fixture)]
     assert asserting and len(asserting) < len(_FIXTURES), asserting
+    other_hash = [fixture for fixture in _FIXTURES
+                  if not _asserts_secure_boot(fixture) and not _hashed_with_sha2_256(fixture)]
+    assert other_hash == ["basic_sha384"]
 
 
 def test_the_hash_only_cli_is_built_without_secure_boot():
@@ -459,12 +471,13 @@ def test_the_hash_only_cli_is_built_without_secure_boot():
 @pytest.mark.parametrize("fixture", _FIXTURES)
 def test_hash_only_cli_passes_cleartext_and_refuses_secure_boot(fixture):
     """Every fixture runs through the hash-only CLI with the flags it needs.
-    A manifest that does not assert secure boot passes. One that does,
-    whether signed, hybrid or encrypted, is refused as needing an algorithm
-    this build leaves out."""
+    A manifest that does not assert secure boot, hashed with SHA2-256, passes.
+    One that asserts secure boot, whether signed, hybrid or encrypted, is
+    refused as needing an algorithm this build leaves out, and so is one
+    hashed with SHA2-384."""
     cli = _gated_cli("hash-only")
     result = _run_cli_at(cli, ["--manifest", _pack_fixture(fixture), *_read_flags(fixture)])
-    if _asserts_secure_boot(fixture):
+    if _asserts_secure_boot(fixture) or not _hashed_with_sha2_256(fixture):
         assert result.returncode == 1, result.stderr
         assert re.match(rb"^FAIL: ALGORITHM_NOT_ENABLED: ", result.stderr), result.stderr
         assert result.stdout == b""

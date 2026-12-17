@@ -449,6 +449,19 @@ A part with one hash engine turns the other hash off in `[hash]`. The library
 then refuses a manifest that names it with `OCA_FAIL_ALGORITHM_NOT_ENABLED`
 before the callback is asked.
 
+`[hash]` covers `manifest_hash_type` and `payload_hash_type`, and nothing else.
+Two things follow, and the generator prints a note for each when it writes the
+header:
+
+- **Payload decryption needs SHA-256 whichever hash is on.** The only key
+  derivation the library implements is SP 800-108 with HMAC-SHA-256, computed
+  inside `decrypt_payload`. A part with a SHA-384 engine alone validates
+  cleartext payloads only.
+- **A signature algorithm is of no use without its hash.** The packer hashes a
+  bundle with the hash its classical signature is over, so a build with
+  `ecdsa_p384_sha384` on and `sha2_384` off refuses every P-384 bundle it
+  writes, and likewise RSA-3072 or P-256 without `sha2_256`.
+
 The library used to forward one `void *` to every callback, and the shape had two
 problems worth knowing about if you are porting older code. It was untyped, so
 each callback recovered its object by cast with nothing checking the cast was the

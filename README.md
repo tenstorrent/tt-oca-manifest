@@ -304,8 +304,9 @@ within one second of tool invocation.
 ### Manifest and payload hashes
 
 A bundle carries four kinds of hash: `manifest_hash` over the signed region,
-`payload_hash` over the payload's table of contents, the payload hash chain, and
-one hash per image in its table-of-contents entry. `manifest_hash_type` names the
+`payload_hash` over the payload's table of contents, or over the ciphertext when
+the payload is encrypted, the payload hash chain, and one hash per image in its
+table-of-contents entry. `manifest_hash_type` names the
 first and `payload_hash_type` the other three. The packer writes SHA2-256
 (`0x01`) or SHA2-384 (`0x02`), and one of them for the whole bundle.
 
@@ -335,6 +336,10 @@ the field. The format allows both combinations. This tooling does not write
 them, because each makes a consumer compute a second hash. ML-DSA-87 signs the
 signed region itself, not a digest of it, so it sets no hash: a hybrid manifest
 takes the hash of its classical signature.
+
+One hash for a bundle is not always one hash for a consumer. An encrypted
+payload's key is derived with HMAC-SHA-256 whatever the bundle's hash, so a
+consumer of ECC P-384 bundles needs SHA-256 as well if it decrypts.
 
 A consumer accepts only the hashes its build enables. The validator library
 checks each field by its own type and holds a manifest to no rule between the
@@ -815,8 +820,9 @@ Secure boot ensures that only authorized firmware can execute on the device. Whe
 - NIST P-384 curve (secp384r1)
 - ECDSA with deterministic signing (RFC 6979)
 - SHA-384 digest of the signed region. `manifest_hash` and the payload hashes
-  are SHA2-384 too, so a consumer needs one hash and computes it over the
-  manifest once
+  are SHA2-384 too, so a consumer hashes the manifest once and its integrity
+  checks need no second hash. Decrypting a payload still does: the key
+  derivation is HMAC-SHA-256
 - 96-byte signatures (48-byte r + 48-byte s Big Ints), or DER up to 104 bytes
 - About 192-bit security strength, where RSA-3072 and P-256 give about 128
 
