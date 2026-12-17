@@ -388,7 +388,18 @@ enum oca_result {
      *  accept it, so unlike
      *  OCA_FAIL_ALGORITHM_NOT_ENABLED it says the manifest is malformed rather
      *  than outside this build's portfolio. */
-    OCA_FAIL_ALGORITHM_RESERVED         = 40
+    OCA_FAIL_ALGORITHM_RESERVED         = 40,
+    /** A verifier that verifies a classical signature only from the digest the
+     *  library hands it was handed none, and did not hash the signed region
+     *  itself. The manifest may be sound: its manifest_hash_type is not the
+     *  hash its signature is over, or the sequence that reached the signature
+     *  check recorded no digest for this body.
+     *
+     *  Returned by a verify_signature callback. oca_check_signature() passes
+     *  it on only when it handed that callback no digest. Distinct from
+     *  OCA_FAIL_CALLBACK_UNAVAILABLE, which says no backend is wired for the
+     *  algorithm. */
+    OCA_FAIL_SIGNATURE_DIGEST_REQUIRED  = 41
 };
 
 /**
@@ -510,11 +521,14 @@ enum oca_hash_type {
 };
 
 /**
- * @brief The largest digest any hash a build can enable produces, in bytes.
+ * @brief Size in bytes of the buffer a validation context keeps the manifest
+ *        digest in.
  *
- * The hash callback is never asked for more.
+ * The width of the format's hash fields, so it holds the digest of any hash
+ * the format defines and the context does not change size when a build
+ * enables a wider one.
  */
-#define OCA_HASH_MAX_DIGEST_SIZE 48u
+#define OCA_MANIFEST_DIGEST_BUFFER_SIZE 64u
 
 /* ------------------------------------------------------------------ */
 /* Validation context                                                 */
@@ -677,7 +691,7 @@ typedef struct oca_validation_context {
      *  body it was computed from, and only once.
      *
      *  Meaningful only while `manifest_digest_type` names a hash. */
-    uint8_t manifest_digest[OCA_HASH_MAX_DIGEST_SIZE];
+    uint8_t manifest_digest[OCA_MANIFEST_DIGEST_BUFFER_SIZE];
     /** The hash `manifest_digest` is a digest of: the manifest's
      *  manifest_hash_type. Zero, a value the format reserves, while no digest
      *  is recorded.
@@ -1182,6 +1196,10 @@ typedef struct oca_signed_message {
                                      when the library holds none. */
     size_t         digest_len;  /**< Length of @c digest, which is that hash's
                                      digest size; 0 when @c digest is NULL. */
+    oca_hash_type_t digest_type; /**< The hash @c digest is a digest of: the
+                                     manifest's manifest_hash_type. 0, which
+                                     the format reserves, when @c digest is
+                                     NULL. */
 } oca_signed_message_t;
 
 /**
@@ -1229,9 +1247,10 @@ struct oca_callbacks {
      * @param[in]  msg         Bytes to digest.
      * @param[in]  msg_len     Length of @p msg. May be zero.
      * @param[out] out_digest  Receives exactly @p digest_len bytes, and never
-     *                         more: for the manifest hash it is a buffer of
-     *                         OCA_HASH_MAX_DIGEST_SIZE bytes in the caller's
-     *                         validation context.
+     *                         more. For the manifest hash it is a buffer of
+     *                         OCA_MANIFEST_DIGEST_BUFFER_SIZE bytes, which is
+     *                         in the caller's validation context when the
+     *                         check was given one.
      * @param[in]  digest_len  The digest size of @p type.
      * @retval OCA_OK                        Digest written.
      * @retval OCA_FAIL_CALLBACK_UNAVAILABLE No implementation is wired for
@@ -1260,9 +1279,11 @@ struct oca_callbacks {
      *
      * A classical signature is over a digest of the signed region. When
      * @c message->digest is not NULL it is that digest: verify against it and
-     * do not hash the region again. When it is NULL, hash @c message->region
-     * with the hash the primitive type names. A backend that cannot may
-     * return OCA_FAIL_CALLBACK_UNAVAILABLE; it then accepts only a manifest
+     * do not hash the region again. A backend should still hold
+     * @c message->digest_type and @c message->digest_len to the hash its
+     * primitive type names, and refuse any other. When the digest is NULL,
+     * hash @c message->region with that hash. A backend that cannot returns
+     * OCA_FAIL_SIGNATURE_DIGEST_REQUIRED; it then accepts only a manifest
      * whose manifest_hash_type is the hash its signature is over. A PQC
      * signature is over the region itself, and its digest is always NULL.
      *
@@ -1274,9 +1295,10 @@ struct oca_callbacks {
      * @retval OCA_OK                        Signature verified.
      * @retval OCA_FAIL_SIGNATURE            Verification mismatch.
      * @retval OCA_FAIL_CALLBACK_UNAVAILABLE No real implementation is wired
-     *                                       for this algorithm family, or the
-     *                                       backend was handed no digest and
-     *                                       cannot compute one.
+     *                                       for this algorithm family.
+     * @retval OCA_FAIL_SIGNATURE_DIGEST_REQUIRED The backend was handed no
+     *                                       digest and does not hash the
+     *                                       region itself.
      */
     oca_result_t (*verify_signature)(
         const oca_crypto_blob_t *signature,
@@ -2356,6 +2378,8 @@ oca_result_t oca_check_manifest_hash(
  *                                         two above are only reachable around
  *                                         oca_check_signing_description().
  * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   Verify callback missing under secure boot.
+ * @retval OCA_FAIL_SIGNATURE_DIGEST_REQUIRED  A verifier was handed no digest
+ *                                         and does not hash the region itself.
  * @retval OCA_FAIL_SECURE_BOOT_UNDETERMINED  @p ctx holds no determination.
  * @retval OCA_FAIL_SECURE_BOOT_STATE_CHANGED The live determination — or the
  *                                         recorded enforcement — no longer

@@ -23,7 +23,7 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
      * cleared, and the buffer marked unwritten, before anything can return:
      * a check that refuses leaves no digest, and a callback that reports
      * success without writing leaves a value no signature is over. */
-    uint8_t unkept[OCA_HASH_MAX_DIGEST_SIZE];
+    uint8_t unkept[OCA_MANIFEST_DIGEST_BUFFER_SIZE];
     uint8_t *digest = unkept;
     if (ctx != 0) {
         ctx->manifest_digest_type = 0u;
@@ -105,10 +105,15 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
  *                                         the manifest.
  * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   The verifier is not wired, or could
  *                                         not run.
+ * @retval OCA_FAIL_SIGNATURE_DIGEST_REQUIRED  The verifier was handed no digest
+ *                                         and said it needs one. From a
+ *                                         verifier that was handed a digest it
+ *                                         is a code it has no business
+ *                                         returning.
  * @return Otherwise oca_check_class_description()'s refusal, checked here so
  *         the verifier is only ever handed an algorithm the build enables and
  *         the lengths that check held to their fields; else
- *         cb->verify_signature's verdict, normalized to the three codes above.
+ *         cb->verify_signature's verdict, normalized to the four codes above.
  */
 static oca_result_t verify_signature_by_class(const uint8_t *body,
                                      const oca_variant_t *v,
@@ -125,22 +130,26 @@ static oca_result_t verify_signature_by_class(const uint8_t *body,
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
     oca_signed_message_t message;
-    message.region     = body;
-    message.region_len = v->signed_region_end;
-    message.digest     = 0;
-    message.digest_len = 0u;
+    message.region      = body;
+    message.region_len  = v->signed_region_end;
+    message.digest      = 0;
+    message.digest_len  = 0u;
+    message.digest_type = 0u;
     if (blobs.digest_size != 0u
         && ctx->manifest_digest_type == blobs.digest_type
         && ctx->manifest_digest_body == body
         && oca_ct_any_nonzero(ctx->manifest_digest, blobs.digest_size) != 0) {
-        message.digest     = ctx->manifest_digest;
-        message.digest_len = blobs.digest_size;
+        message.digest      = ctx->manifest_digest;
+        message.digest_len  = blobs.digest_size;
+        message.digest_type = blobs.digest_type;
     }
     oca_result_t r = cb->verify_signature(&blobs.signature, &blobs.public_key,
                                           &message);
     if (message.digest != 0) {
         ctx->manifest_digest_type = 0u;
         ctx->manifest_digest_body = 0;
+    } else if (r == OCA_FAIL_SIGNATURE_DIGEST_REQUIRED) {
+        return r;
     }
     if (r == OCA_OK || r == OCA_FAIL_SIGNATURE
         || r == OCA_FAIL_CALLBACK_UNAVAILABLE) {

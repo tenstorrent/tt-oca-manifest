@@ -7449,7 +7449,7 @@ static void digest_cb(oca_callbacks_t *cb)
 /* Whether every byte of a digest buffer is the unwritten mark. */
 static int digest_is_unwritten(const uint8_t *digest)
 {
-    for (size_t i = 0u; i < OCA_HASH_MAX_DIGEST_SIZE; ++i) {
+    for (size_t i = 0u; i < OCA_MANIFEST_DIGEST_BUFFER_SIZE; ++i) {
         if (digest[i] != OCA_DIGEST_UNWRITTEN_BYTE) {
             return 0;
         }
@@ -7493,10 +7493,12 @@ TEST(test_the_verifier_is_handed_the_digest_its_signature_is_over)
             if (IMPLEMENTED_HASHES[h].type == CLASSICAL_SIGNERS[s].digest_type) {
                 ASSERT_TRUE(message->digest == ctx.manifest_digest);
                 ASSERT_EQ_INT(message->digest_len, IMPLEMENTED_HASHES[h].digest_size);
+                ASSERT_EQ_INT(message->digest_type, CLASSICAL_SIGNERS[s].digest_type);
                 ASSERT_TRUE(digest_is_the_pattern(message->digest, message->digest_len));
             } else {
                 ASSERT_TRUE(message->digest == NULL);
                 ASSERT_EQ_INT(message->digest_len, 0);
+                ASSERT_EQ_INT(message->digest_type, 0);
             }
         }
     }
@@ -7531,6 +7533,7 @@ TEST(test_a_pqc_verifier_is_handed_no_digest)
         ASSERT_EQ_INT(g_verify_message[pqc].region_len, OCA_PQC_SIGNED_REGION_END);
         ASSERT_TRUE(g_verify_message[pqc].digest == NULL);
         ASSERT_EQ_INT(g_verify_message[pqc].digest_len, 0);
+        ASSERT_EQ_INT(g_verify_message[pqc].digest_type, 0);
         if (hybrid) {
             /* The classical signature is RSA-3072, over a SHA2-256 digest. */
             ASSERT_TRUE(g_verify_algo[0] == OCA_KEY_ALGO_CLASSIC);
@@ -7708,6 +7711,92 @@ TEST(test_a_partly_written_digest_does_not_match)
             ASSERT_EQ_INT(ctx.manifest_digest[written], OCA_DIGEST_UNWRITTEN_BYTE);
         }
     }
+}
+
+/* Says it needs a digest, whatever it was handed. */
+static oca_result_t digest_required_cb(const oca_crypto_blob_t *sig,
+                                       const oca_crypto_blob_t *pk,
+                                       const oca_signed_message_t *message)
+{
+    (void)verify_capture_cb(sig, pk, message);
+    return OCA_FAIL_SIGNATURE_DIGEST_REQUIRED;
+}
+
+/* A verifier that verifies only from a handed digest says so with its own
+ * code, and the library passes that on when it handed over none. From a
+ * verifier that was handed a digest the code means nothing, and is a failed
+ * signature like any other answer the verifier has no business giving. */
+TEST(test_a_verifier_that_needs_a_digest_is_reported_only_when_handed_none)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    oca_callbacks_t cb;
+
+    /* No hash check ran, so no digest is handed over. */
+    digest_cb(&cb);
+    cb.verify_signature = digest_required_cb;
+    oca_validation_context_t ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_SIGNATURE_DIGEST_REQUIRED);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+
+    /* The digest is handed over, and the verifier still says it has none. */
+    digest_cb(&cb);
+    cb.verify_signature = digest_required_cb;
+    ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_FAIL_SIGNATURE);
+    ASSERT_TRUE(g_verify_message[0].digest != NULL);
+    ASSERT_TRUE(ctx.secure_boot_authenticated != OCA_SECURE_TRUE);
+
+    ASSERT_TRUE(strcmp(oca_result_str(OCA_FAIL_SIGNATURE_DIGEST_REQUIRED),
+                       "SIGNATURE_DIGEST_REQUIRED") == 0);
+}
+
+/* Fills the whole digest buffer with the pattern, whatever length was asked
+ * for: a driver that copies out a wider engine state. */
+static oca_result_t wide_hash(oca_hash_type_t type,
+                              const uint8_t *msg, size_t msg_len,
+                              uint8_t *out, size_t digest_len)
+{
+    (void)type; (void)msg; (void)msg_len; (void)digest_len;
+    g_hash_calls++;
+    for (size_t i = 0u; i < OCA_MANIFEST_DIGEST_BUFFER_SIZE; ++i) {
+        out[i] = (uint8_t)(0xC0u + i);
+    }
+    return OCA_OK;
+}
+
+/* The digest buffer is as wide as a hash field, in the context and when the
+ * check keeps no digest, so it holds the digest of any hash the format defines
+ * and a callback that writes that much stays inside it. The record beside it
+ * is intact, and the digest handed over is still the hash's own length. */
+TEST(test_the_manifest_digest_buffer_is_as_wide_as_a_hash_field)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    oca_validation_context_t ctx;
+    ASSERT_EQ_INT(sizeof ctx.manifest_digest, OCA_LEN_HASH_FIELD);
+    ASSERT_EQ_INT(OCA_MANIFEST_DIGEST_BUFFER_SIZE, OCA_LEN_HASH_FIELD);
+    ASSERT_TRUE(OCA_HASH_MAX_DIGEST_SIZE <= OCA_MANIFEST_DIGEST_BUFFER_SIZE);
+
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    cb.hash = wide_hash;
+    ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, NULL), OCA_OK);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, IMPLEMENTED_HASHES[h].type);
+    ASSERT_TRUE(ctx.manifest_digest_body == buf);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, IMPLEMENTED_HASHES[h].digest_size);
+    ASSERT_TRUE(ctx.secure_boot_authenticated == OCA_SECURE_TRUE);
 }
 
 /* A digest recorded for one manifest does not outlive the next use of the
@@ -10349,6 +10438,10 @@ int main(int argc, char **argv)
     RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
                 test_a_zero_filled_context_hands_over_no_digest);
     RUN_TEST_IF(CFG_CLASSIC, test_a_partly_written_digest_does_not_match);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_a_verifier_that_needs_a_digest_is_reported_only_when_handed_none);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_the_manifest_digest_buffer_is_as_wide_as_a_hash_field);
     RUN_TEST_IF(CFG_CLASSIC,
                 test_a_recorded_digest_is_cleared_before_the_context_is_used_again);
     RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,

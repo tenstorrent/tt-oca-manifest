@@ -101,6 +101,7 @@ const char *oca_result_str(oca_result_t r)
                                                 return "SIGNATURE_ALGORITHM_REVOKED";
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:    return "ALGORITHM_NOT_ENABLED";
         case OCA_FAIL_ALGORITHM_RESERVED:       return "ALGORITHM_RESERVED";
+        case OCA_FAIL_SIGNATURE_DIGEST_REQUIRED: return "SIGNATURE_DIGEST_REQUIRED";
     }
     return "UNKNOWN";
 }

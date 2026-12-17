@@ -253,7 +253,7 @@ once its manifest's signature verifies (see
 The declaration compiles out everything secure boot needs: signature
 verification, ROOT-key authorization and revocation, the signing-description
 and posture checks, anti-rollback, the device-state commit and payload
-decryption. Measured for rv32imc at `-Os`, that is about 4.5 KB of the default
+decryption. Measured for rv32imc at `-Os`, that is about 4.6 KB of the default
 build's 13.0 KB. The entry points of those checks remain, so code that composes
 them by hand links unchanged. Each confirms the secure-boot determination as the
 full check does, refusing a context it cannot confirm. While secure boot is not
@@ -482,15 +482,16 @@ oca_result_t my_verify(const oca_crypto_blob_t *signature,
     if (message->digest == NULL) {
         /* No digest to verify against. Hash message->region here with the
          * hash the primitive names, or refuse as this part does. */
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+        return OCA_FAIL_SIGNATURE_DIGEST_REQUIRED;
     }
-    /* The digest must be the size of the hash the primitive names. */
-    const size_t want =
-        (signature->primitive_type == OCA_PRIMITIVE_ECDSA_P384_SHA384) ? 48u : 32u;
-    if (message->digest_len != want) {
+    /* The digest must be of the hash the primitive names, at its size. */
+    const int p384 = signature->primitive_type == OCA_PRIMITIVE_ECDSA_P384_SHA384;
+    const oca_hash_type_t hash = p384 ? OCA_HASH_TYPE_SHA2_384 : OCA_HASH_TYPE_SHA2_256;
+    const size_t size = p384 ? 48u : 32u;
+    if (message->digest_type != hash || message->digest_len != size) {
         return OCA_FAIL_SIGNATURE;
     }
-    return my_verify_digest(signature, public_key, message->digest, want);
+    return my_verify_digest(signature, public_key, message->digest, size);
 }
 ```
 
@@ -511,6 +512,13 @@ accepts it when the build enables both hashes: `message->digest` is then NULL,
 and the callback hashes the region or refuses. A part with one hash engine
 refuses, as above, or builds with only that hash in `[hash]`, where the library
 refuses the manifest earlier, with `OCA_FAIL_ALGORITHM_NOT_ENABLED`.
+
+A callback that refuses for want of a digest returns
+`OCA_FAIL_SIGNATURE_DIGEST_REQUIRED`, which the library passes on as it is.
+That keeps "this part does not accept this combination of hashes" apart from
+`OCA_FAIL_CALLBACK_UNAVAILABLE`, a missing or failed backend. The library
+passes the code on only when it handed the callback no digest; from a callback
+that was handed one it is reported as `OCA_FAIL_SIGNATURE`.
 
 What the library holds itself to:
 
@@ -548,13 +556,16 @@ What that asks of your code:
 - **`hash` writes the whole digest, and no more.** A digest it leaves partly
   written is partly that fixed byte: the hash check refuses an honest manifest,
   and the signature refuses one crafted to match. For `manifest_hash` the
-  buffer is `OCA_HASH_MAX_DIGEST_SIZE` bytes inside your validation context, so
-  a driver that copies out a wider engine state writes past it.
+  buffer is `OCA_MANIFEST_DIGEST_BUFFER_SIZE` bytes, 64, inside your validation
+  context: as wide as a hash field, so a driver that copies out a whole
+  SHA-512-family state stays inside it. Anything wider writes past it.
 - **Do not change the body between the hash check and the signature check.**
   The record names where the bytes were, not what they were.
-- **`verify_signature` holds `digest_len` to its primitive's digest size**, 32
-  or 48 bytes, and refuses any other. Never verify against a digest of zero
-  length: that is the all-zero case again.
+- **`verify_signature` holds the digest to its primitive's hash**: `digest_type`
+  to the hash the primitive names and `digest_len` to its size, 32 or 48 bytes,
+  and refuses any other. The library has matched them already; this is the
+  callback's own check on what it was handed. Never verify against a digest of
+  zero length: that is the all-zero case again.
 - **One context for one validation, initialized first.** A context reused
   without `oca_validation_context_init()` still holds the earlier manifest's
   digest, as it holds its other flags. The digest lives in the context, so the
@@ -1452,10 +1463,13 @@ Changes an existing integration should check. Most show only at run time.
 - **`verify_signature` takes the message as a structure, with a digest.** Its
   last two arguments, the signed region and its length, are replaced by a
   `const oca_signed_message_t *`. The region and its length are
-  `message->region` and `message->region_len`. `message->digest` is new: the
-  digest your `hash` callback computed for `manifest_hash`, when it is the one
-  the signature is over. A backend that ignores it and hashes the region still
-  verifies correctly, and hashes the manifest twice. See
+  `message->region` and `message->region_len`. `message->digest` is new, with
+  its `digest_len` and `digest_type`: the digest your `hash` callback computed
+  for `manifest_hash`, when it is the one the signature is over. A backend that
+  ignores it and hashes the region still verifies correctly, and hashes the
+  manifest twice. A backend that verifies only from the digest returns the new
+  `OCA_FAIL_SIGNATURE_DIGEST_REQUIRED` when it is handed none; a `switch` over
+  `oca_result_t` with no `default` needs the new case. See
   [The digest the verifier is handed](#the-digest-the-verifier-is-handed).
 - **`oca_check_manifest_hash()` takes the validation context.** It records the
   digest there for the signature check. Pass the context you pass the other
@@ -1463,8 +1477,9 @@ Changes an existing integration should check. Most show only at run time.
   before `oca_determine_secure_boot()` needs no other change: the determination
   leaves the record alone.
 - **The validation context holds a digest and the body it came from.** It
-  grows by 56 bytes on a 32-bit target, to 100.
-  `OCA_HASH_MAX_DIGEST_SIZE`, 48, is now in the public header.
+  grows by 72 bytes on a 32-bit target, to 116. The digest buffer is
+  `OCA_MANIFEST_DIGEST_BUFFER_SIZE` bytes, 64: the width of a hash field, so
+  the context keeps its size when a wider hash is implemented.
 - **ECDSA P-384 is on by default.** `signature_type_classic` `0x06` used to be
   refused by the library. The default configuration now enables it, so
   `verify_signature` is called with `OCA_PRIMITIVE_ECDSA_P384_SHA384`: a raw

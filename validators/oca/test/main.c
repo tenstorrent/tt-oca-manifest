@@ -150,6 +150,10 @@ static const char *reason_for(oca_result_t r)
             return "a required callback or crypto backend is unavailable (a device "
                    "value not supplied on the CLI, or an OpenSSL without the "
                    "manifest's algorithm)";
+        case OCA_FAIL_SIGNATURE_DIGEST_REQUIRED:
+            return "the verifier verifies only from a digest the library hands "
+                   "it, and was handed none: manifest_hash_type is not the hash "
+                   "the classical signature is over";
         case OCA_FAIL_ENCRYPTION_REQUIRES_SECURE_BOOT:
             return "encrypted payload declared, but secure boot is not in force "
                    "for this manifest";

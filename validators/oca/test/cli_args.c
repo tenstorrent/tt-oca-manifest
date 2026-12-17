@@ -264,7 +264,7 @@ void cli_print_help(void)
         "                              never hash the signed region again; a\n"
         "                              manifest whose manifest_hash_type is not\n"
         "                              the hash its signature is over then\n"
-        "                              fails CALLBACK_UNAVAILABLE\n"
+        "                              fails SIGNATURE_DIGEST_REQUIRED\n"
         "  --root-key-digest [<slot>:]HEX64\n"
         "                              authorize only a classical key whose\n"
         "                              public_key_size bytes, as encoded, have\n"

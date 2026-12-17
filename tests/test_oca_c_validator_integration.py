@@ -3520,7 +3520,7 @@ def test_cli_hashes_the_region_itself_when_the_manifest_hash_is_of_another_type(
     _assert_passed(_run_bundle(tmp_path, data, f"{fixture}_mixed", flags=flags))
     _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_mixed_digest_only",
                                 flags=[*flags, _DIGEST_ONLY]),
-                    "CALLBACK_UNAVAILABLE")
+                    "SIGNATURE_DIGEST_REQUIRED")
 
 
 @pytest.mark.parametrize("fixture", ["secure_rsa", "secure_ecdsa", "secure_ecdsa_p384"])

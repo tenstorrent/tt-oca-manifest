@@ -178,7 +178,7 @@ Expected `make check` output (tail) — every unit test + every fixture
 round-trip passes:
 
 ```
-369/369 passed
+371/371 passed
 PASS: all_constraints
 PASS: basic
 PASS: basic_sha384
@@ -322,9 +322,10 @@ fail until it is done.
    source has no table; add its value to `oca_kdf_status()` or
    `oca_key_source_status()` the same way.
 4. **A hash wider than 48 bytes** raises `OCA_HASH_MAX_DIGEST_SIZE` in
-   `lib/oca_validator.h`, the width of every digest buffer, the validation
-   context's among them. It cannot pass the 64-byte hash fields, and a row
-   wider than it stops the build.
+   `lib/algorithms.h`, the width of the library's own digest buffers. It cannot
+   pass the 64-byte hash fields, and a row wider than it stops the build. The
+   validation context's buffer is already as wide as a hash field
+   (`OCA_MANIFEST_DIGEST_BUFFER_SIZE`), so the context does not change size.
 5. **An algorithm with a DER form** shares its `[der]` switch: add its setting
    to that switch's `requires` in `gen_config.py`, and give its row the
    switch's DER macro from `lib/algorithms.c`.

@@ -128,14 +128,23 @@ size_t oca_signature_digest_size(const oca_signature_algorithm_t *algorithm);
 oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t encoding);
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
+/** @brief The largest digest any hash a build can enable produces. */
+#define OCA_HASH_MAX_DIGEST_SIZE 48u
+
 /* A digest is compared within its hash field, and the field is padded past it,
  * so no digest may be wider than the field. */
 #if OCA_HASH_MAX_DIGEST_SIZE > OCA_LEN_HASH_FIELD
 #error "OCA_HASH_MAX_DIGEST_SIZE exceeds OCA_LEN_HASH_FIELD, the width of the hash fields digests are stored in"
 #endif
 
+/* The context's digest buffer is as wide as a hash field, so that it never
+ * has to grow. */
+#if OCA_MANIFEST_DIGEST_BUFFER_SIZE != OCA_LEN_HASH_FIELD
+#error "OCA_MANIFEST_DIGEST_BUFFER_SIZE is not OCA_LEN_HASH_FIELD, the width of the hash fields"
+#endif
+
 /**
- * @brief What every byte of the manifest digest buffer holds until the hash
+ * @brief What every byte of a manifest digest buffer holds until the hash
  *        callback writes it.
  *
  * Not zero. A verifier handed this value in place of a digest refuses the
@@ -151,12 +160,12 @@ oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t enco
  * as dead before the callback's own, nor turns the loop into a memset() call
  * this freestanding library does not provide.
  *
- * @param[out] digest  A buffer of OCA_HASH_MAX_DIGEST_SIZE bytes.
+ * @param[out] digest  A buffer of OCA_MANIFEST_DIGEST_BUFFER_SIZE bytes.
  */
 static inline void oca_digest_mark_unwritten(uint8_t *digest)
 {
     volatile uint8_t *out = digest;
-    for (size_t i = 0u; i < OCA_HASH_MAX_DIGEST_SIZE; ++i) {
+    for (size_t i = 0u; i < OCA_MANIFEST_DIGEST_BUFFER_SIZE; ++i) {
         out[i] = OCA_DIGEST_UNWRITTEN_BYTE;
     }
 }

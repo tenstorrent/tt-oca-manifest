@@ -543,15 +543,26 @@ void openssl_verify_bind(const cli_options_t *opt)
  * @param[in] sig_len     Its length.
  * @param[in] digest      The digest of the signed region.
  * @param[in] digest_len  Its length, which must be @p md's digest size.
+ * @param[in] digest_type The hash it is a digest of, which must be @p md.
  * @retval OCA_OK                        Signature verified.
  * @retval OCA_FAIL_SIGNATURE            Verification mismatch, or a digest of
- *                                       another length than @p md's.
+ *                                       another hash or length than @p md's.
  * @retval OCA_FAIL_CALLBACK_UNAVAILABLE An OpenSSL allocation failure.
  */
 static oca_result_t verify_against_digest(EVP_PKEY *pkey, const EVP_MD *md,
                                           const unsigned char *sig, size_t sig_len,
-                                          const uint8_t *digest, size_t digest_len)
+                                          const uint8_t *digest, size_t digest_len,
+                                          oca_hash_type_t digest_type)
 {
+    const EVP_MD *handed = NULL;
+    switch (digest_type) {
+        case OCA_HASH_TYPE_SHA2_256: handed = EVP_sha256(); break;
+        case OCA_HASH_TYPE_SHA2_384: handed = EVP_sha384(); break;
+        default: break;
+    }
+    if (handed == NULL || EVP_MD_get_type(handed) != EVP_MD_get_type(md)) {
+        return OCA_FAIL_SIGNATURE;
+    }
     if (EVP_MD_get_size(md) <= 0 || digest_len != (size_t)EVP_MD_get_size(md)) {
         return OCA_FAIL_SIGNATURE;
     }
@@ -592,7 +603,7 @@ oca_result_t openssl_verify_signature(
      * handed. */
     if (message->digest == NULL && g_verify_options != NULL
         && g_verify_options->verify_from_digest_only) {
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+        return OCA_FAIL_SIGNATURE_DIGEST_REQUIRED;
     }
 
     EVP_PKEY *pkey = decode_public_key(public_key);
@@ -655,7 +666,8 @@ oca_result_t openssl_verify_signature(
     const EVP_MD *digest = ecdsa != NULL ? ecdsa->digest() : EVP_sha256();
     if (message->digest != NULL) {
         oca_result_t handed = verify_against_digest(pkey, digest, sig_bytes, sig_len,
-                                                    message->digest, message->digest_len);
+                                                    message->digest, message->digest_len,
+                                                    message->digest_type);
         OPENSSL_free(sig_der);
         EVP_PKEY_free(pkey);
         return handed;
