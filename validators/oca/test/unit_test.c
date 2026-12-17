@@ -7578,6 +7578,138 @@ TEST(test_no_digest_is_handed_over_that_the_hash_check_did_not_record)
     ASSERT_EQ_INT(g_verify_message[0].digest_len, 0);
 }
 
+/* The digest is handed over only for the body it was computed from. A sequence
+ * that hashes one copy of a manifest and checks the signature of another, with
+ * one context, hands the second copy's verifier the region alone: a digest of
+ * the first would authenticate the second on the first's signature. */
+TEST(test_a_digest_is_not_handed_over_for_another_body)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    uint8_t hashed[OCA_CLASSIC_BODY_SIZE];
+    uint8_t checked[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(hashed, s, h);
+    memcpy(checked, hashed, sizeof checked);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    oca_validation_context_t ctx = determined_for(checked, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(hashed, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(checked, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 1);
+    ASSERT_TRUE(g_verify_message[0].region == checked);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, 0);
+
+    /* The body it was computed from is handed it. */
+    digest_cb(&cb);
+    ctx = determined_for(hashed, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(hashed, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(hashed, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
+}
+
+/* A digest is handed over once. The signature check that hands it to a
+ * verifier clears the record, so a second signature check with the same
+ * context, of this body or of another loaded where it was, gets the region
+ * alone until the hash check has run again. */
+TEST(test_a_digest_is_handed_over_once)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    oca_validation_context_t ctx = determined_for(buf, &cb);
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].digest != NULL);
+    ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+
+    g_fx.sig_calls = 0;
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 1);
+    ASSERT_TRUE(g_verify_message[0].region == buf);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+
+    g_fx.sig_calls = 0;
+    ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
+}
+
+/* A context filled with zeros by hand, which no hash check has written,
+ * records no digest: the verifier is handed the region alone. */
+TEST(test_a_zero_filled_context_hands_over_no_digest)
+{
+    size_t s = 0u;
+    size_t h = 0u;
+    ASSERT_TRUE(signer_with_its_hash(&s, &h));
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+    build_signed_manifest(buf, s, h);
+    oca_callbacks_t cb;
+    digest_cb(&cb);
+    oca_validation_context_t ctx;
+    memset(&ctx, 0, sizeof ctx);
+    ASSERT_EQ_INT(oca_determine_secure_boot(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature_posture(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_root_key_authorized(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
+    ASSERT_EQ_INT(g_fx.sig_calls, 1);
+    ASSERT_TRUE(g_verify_message[0].region == buf);
+    ASSERT_TRUE(g_verify_message[0].digest == NULL);
+    ASSERT_EQ_INT(g_verify_message[0].digest_len, 0);
+}
+
+/* The digest size a partly writing hash callback fills. */
+static size_t g_partial_len;
+
+/* Writes the pattern digest over the first g_partial_len bytes only, and
+ * reports success. */
+static oca_result_t partial_hash(oca_hash_type_t type,
+                                 const uint8_t *msg, size_t msg_len,
+                                 uint8_t *out, size_t digest_len)
+{
+    (void)type; (void)msg; (void)msg_len;
+    g_hash_calls++;
+    pattern_digest(out, g_partial_len < digest_len ? g_partial_len : digest_len);
+    return OCA_OK;
+}
+
+/* A hash callback that writes part of a digest and reports success leaves the
+ * rest as the check marked it. A manifest_hash field holding the whole digest
+ * does not match, and no digest is recorded. */
+TEST(test_a_partly_written_digest_does_not_match)
+{
+    for (size_t h = 0u; h < IMPLEMENTED_HASH_COUNT; ++h) {
+        if (!IMPLEMENTED_HASHES[h].enabled) {
+            continue;
+        }
+        const size_t size = IMPLEMENTED_HASHES[h].digest_size;
+        uint8_t buf[OCA_CLASSIC_BODY_SIZE];
+        build_minimal_manifest(buf);
+        buf[OCA_OFF_MANIFEST_HASH_TYPE] = (uint8_t)IMPLEMENTED_HASHES[h].type;
+        memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, OCA_LEN_HASH_FIELD);
+        pattern_digest(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, size);
+        oca_callbacks_t cb;
+        memset(&cb, 0, sizeof cb);
+        cb.hash = partial_hash;
+        oca_validation_context_t ctx;
+        oca_validation_context_init(&ctx);
+
+        g_partial_len = size;
+        ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_OK);
+        for (size_t written = 0u; written < size; ++written) {
+            g_partial_len = written;
+            ASSERT_EQ_INT(oca_check_manifest_hash(buf, &cb, &ctx), OCA_FAIL_MANIFEST_HASH);
+            ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+            ASSERT_EQ_INT(ctx.manifest_digest[written], OCA_DIGEST_UNWRITTEN_BYTE);
+        }
+    }
+}
+
 /* A digest recorded for one manifest does not outlive the next use of the
  * context. The hash check clears the record before it can refuse, and so does
  * oca_validation_context_init(). After a refusal that came before the callback
@@ -7620,11 +7752,13 @@ TEST(test_a_recorded_digest_is_cleared_before_the_context_is_used_again)
     for (size_t i = 0u; i < sizeof refusals / sizeof refusals[0]; ++i) {
         ASSERT_EQ_INT(oca_check_manifest_hash(good, &cb, &ctx), OCA_OK);
         ASSERT_EQ_INT(ctx.manifest_digest_type, TEST_HASH_TYPE);
+        ASSERT_TRUE(ctx.manifest_digest_body == good);
         ASSERT_TRUE(digest_is_the_pattern(ctx.manifest_digest, TEST_DIGEST_SIZE));
 
         ASSERT_EQ_INT(oca_check_manifest_hash(refusals[i].body, refusals[i].cb, &ctx),
                       refusals[i].want);
         ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+        ASSERT_TRUE(ctx.manifest_digest_body == NULL);
         if (!refusals[i].callback_ran) {
             ASSERT_TRUE(digest_is_unwritten(ctx.manifest_digest));
         }
@@ -7633,6 +7767,7 @@ TEST(test_a_recorded_digest_is_cleared_before_the_context_is_used_again)
     ASSERT_EQ_INT(oca_check_manifest_hash(good, &cb, &ctx), OCA_OK);
     oca_validation_context_init(&ctx);
     ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+    ASSERT_TRUE(ctx.manifest_digest_body == NULL);
     ASSERT_TRUE(digest_is_unwritten(ctx.manifest_digest));
 }
 
@@ -7734,6 +7869,7 @@ TEST(test_an_all_zero_digest_is_never_handed_over)
         memset(ctx.manifest_digest, 0, sizeof ctx.manifest_digest);
         ctx.manifest_digest[i] = 0x01u;
         ctx.manifest_digest_type = IMPLEMENTED_HASHES[h].type;
+        ctx.manifest_digest_body = buf;
         ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
         ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
     }
@@ -7745,6 +7881,7 @@ TEST(test_an_all_zero_digest_is_never_handed_over)
         memset(ctx.manifest_digest, 0, sizeof ctx.manifest_digest);
         ctx.manifest_digest[size] = 0x01u;
         ctx.manifest_digest_type = IMPLEMENTED_HASHES[h].type;
+        ctx.manifest_digest_body = buf;
         ASSERT_EQ_INT(oca_check_signature(buf, &cb, &ctx), OCA_OK);
         ASSERT_TRUE(g_verify_message[0].digest == NULL);
     }
@@ -7777,7 +7914,8 @@ TEST(test_the_manifest_stage_hashes_the_signed_region_once)
         ASSERT_TRUE(digest_is_the_pattern(g_verify_digest[0], size));
         if (!owned) {
             ASSERT_TRUE(g_verify_message[0].digest == ctx.manifest_digest);
-            ASSERT_EQ_INT(ctx.manifest_digest_type, IMPLEMENTED_HASHES[h].type);
+            ASSERT_EQ_INT(ctx.manifest_digest_type, 0);
+            ASSERT_TRUE(ctx.manifest_digest_body == NULL);
         }
     }
 }
@@ -10205,6 +10343,12 @@ int main(int argc, char **argv)
     RUN_TEST_IF(CFG_PQC && CFG_ML_DSA_87, test_a_pqc_verifier_is_handed_no_digest);
     RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
                 test_no_digest_is_handed_over_that_the_hash_check_did_not_record);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_a_digest_is_not_handed_over_for_another_body);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH, test_a_digest_is_handed_over_once);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,
+                test_a_zero_filled_context_hands_over_no_digest);
+    RUN_TEST_IF(CFG_CLASSIC, test_a_partly_written_digest_does_not_match);
     RUN_TEST_IF(CFG_CLASSIC,
                 test_a_recorded_digest_is_cleared_before_the_context_is_used_again);
     RUN_TEST_IF(CFG_CLASSIC && CFG_SIGNER_WITH_ITS_HASH,

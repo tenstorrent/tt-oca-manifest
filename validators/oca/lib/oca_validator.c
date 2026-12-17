@@ -203,6 +203,7 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_authenticated           = OCA_SECURE_FALSE;
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
     ctx->manifest_digest_type                = 0u;
+    ctx->manifest_digest_body                = 0;
     oca_digest_mark_unwritten(ctx->manifest_digest);
 }
 
@@ -229,11 +230,12 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * "nothing established".
      *
      * The context records what THIS validation established; anything carried in
-     * from a previous run is never correct. The field that would carry is
+     * from a previous run is never correct. One field that would carry is
      * secure_boot_authenticated, which is exactly the one deciding whether an
      * encrypted payload may be decrypted, so a forgotten
      * oca_validation_context_init() must not be the difference between refusing
-     * and decrypting. */
+     * and decrypting. Another is the recorded digest, which a signature is
+     * verified against. */
     oca_validation_context_init(vctx);
 
     if (body == 0) {

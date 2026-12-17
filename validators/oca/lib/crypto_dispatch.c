@@ -27,6 +27,7 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
     uint8_t *digest = unkept;
     if (ctx != 0) {
         ctx->manifest_digest_type = 0u;
+        ctx->manifest_digest_body = 0;
         digest = ctx->manifest_digest;
     }
     oca_digest_mark_unwritten(digest);
@@ -67,6 +68,7 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
     }
     if (ctx != 0) {
         ctx->manifest_digest_type = hash->type;
+        ctx->manifest_digest_body = body;
     }
     return OCA_OK;
 }
@@ -81,10 +83,9 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
  * [0, signed_region_end).
  *
  * The verifier is also handed the digest the manifest hash check recorded,
- * when three things hold. The class's algorithm signs a digest. The recorded
- * digest is of the hash it signs. And the digest is not all zero: that is what
- * a buffer nothing wrote holds, and ECDSA accepts a signature forged for it
- * from the public key alone.
+ * under the four conditions oca_check_signature() documents, each tested on
+ * its own. The record is cleared once the verifier has returned, so a digest
+ * is handed over once.
  *
  * @param[in] body  Whole variant body.
  * @param[in] v     Resolved variant descriptor; supplies the signed-region
@@ -93,7 +94,8 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
  *                  as by the caller, so a path that skipped the caller's check
  *                  fails closed instead of calling through NULL — on a part
  *                  with code mapped at address zero, a jump into it.
- * @param[in] ctx   The context, read for the recorded digest.
+ * @param[in,out] ctx  The context, read for the recorded digest. The record
+ *                     is cleared when the digest was handed over.
  * @param[in] algo  Which class's signature to verify.
  * @retval OCA_OK                          The signature verified.
  * @retval OCA_FAIL_SIGNATURE              It did not — or the callback answered
@@ -111,7 +113,7 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
 static oca_result_t verify_signature_by_class(const uint8_t *body,
                                      const oca_variant_t *v,
                                      const oca_callbacks_t *cb,
-                                     const oca_validation_context_t *ctx,
+                                     oca_validation_context_t *ctx,
                                      oca_key_algorithm_t algo)
 {
     oca_class_blobs_t blobs;
@@ -129,12 +131,17 @@ static oca_result_t verify_signature_by_class(const uint8_t *body,
     message.digest_len = 0u;
     if (blobs.digest_size != 0u
         && ctx->manifest_digest_type == blobs.digest_type
+        && ctx->manifest_digest_body == body
         && oca_ct_any_nonzero(ctx->manifest_digest, blobs.digest_size) != 0) {
         message.digest     = ctx->manifest_digest;
         message.digest_len = blobs.digest_size;
     }
     oca_result_t r = cb->verify_signature(&blobs.signature, &blobs.public_key,
                                           &message);
+    if (message.digest != 0) {
+        ctx->manifest_digest_type = 0u;
+        ctx->manifest_digest_body = 0;
+    }
     if (r == OCA_OK || r == OCA_FAIL_SIGNATURE
         || r == OCA_FAIL_CALLBACK_UNAVAILABLE) {
         return r;

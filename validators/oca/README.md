@@ -178,7 +178,7 @@ Expected `make check` output (tail) — every unit test + every fixture
 round-trip passes:
 
 ```
-365/365 passed
+369/369 passed
 PASS: all_constraints
 PASS: basic
 PASS: basic_sha384

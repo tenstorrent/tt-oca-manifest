@@ -552,8 +552,10 @@ enum oca_hash_type {
  * @warning `secure_boot_enabled` and `secure_boot_authenticated` are
  *          INDEPENDENT. Reading one to infer the other defeats the point — see
  *          oca_check_payload_encryption_policy().
- * @warning Every field below means nothing until `secure_boot_determined` reads
- *          OCA_SECURE_TRUE.
+ * @warning Every flag below means nothing until `secure_boot_determined` reads
+ *          OCA_SECURE_TRUE. The digest record is apart from that: the manifest
+ *          hash check writes it, and it is meaningful while
+ *          `manifest_digest_type` names a hash.
  */
 typedef struct oca_validation_context {
     /** A secure-boot determination has run and settled this context.
@@ -671,7 +673,8 @@ typedef struct oca_validation_context {
      *  forged for. So oca_validation_context_init() and
      *  oca_check_manifest_hash() fill the buffer with a fixed non-zero byte
      *  before the callback writes it, and oca_check_signature() never hands
-     *  over a digest that is all zero.
+     *  over a digest that is all zero. It hands a digest over only for the
+     *  body it was computed from, and only once.
      *
      *  Meaningful only while `manifest_digest_type` names a hash. */
     uint8_t manifest_digest[OCA_HASH_MAX_DIGEST_SIZE];
@@ -681,8 +684,17 @@ typedef struct oca_validation_context {
      *
      *  Set by oca_check_manifest_hash() once the digest has matched the
      *  manifest_hash field, and cleared by it on entry, so a check that
-     *  refuses leaves no digest recorded. */
+     *  refuses leaves no digest recorded. Cleared again by
+     *  oca_check_signature() when it hands the digest to a verifier. */
     oca_hash_type_t manifest_digest_type;
+    /** The body `manifest_digest` was computed from: the pointer
+     *  oca_check_manifest_hash() was given. NULL while no digest is recorded.
+     *
+     *  oca_check_signature() hands the digest over only when it is given this
+     *  same pointer. Set and cleared with `manifest_digest_type`. It names
+     *  where the bytes were, not what they were: a buffer rewritten between
+     *  the two checks is not noticed here. */
+    const uint8_t *manifest_digest_body;
 } oca_validation_context_t;
 
 /**
@@ -696,8 +708,9 @@ typedef struct oca_validation_context {
  *                  including `secure_boot_determined` — a reset context is one
  *                  no determination has settled, which is why every check that
  *                  consumes the determination refuses one. No digest is
- *                  recorded, and the digest buffer is filled with a fixed
- *                  non-zero byte. NULL is tolerated and does nothing.
+ *                  recorded, no body is named for one, and the digest buffer
+ *                  is filled with a fixed non-zero byte. NULL is tolerated and
+ *                  does nothing.
  */
 void oca_validation_context_init(oca_validation_context_t *ctx);
 
@@ -1154,13 +1167,12 @@ typedef struct oca_callbacks oca_callbacks_t;
  *
  * The signed region is always given. Its digest is given when the library
  * holds the one the signature is over, so the region need not be hashed again.
- * That takes three things: the signature's algorithm signs a digest, the
- * manifest's manifest_hash_type is the hash it signs a digest of, and
- * oca_check_manifest_hash() recorded the digest in the context the signature
- * check was given.
+ * oca_check_signature() states when that is.
  *
  * The digest is the one the hash callback computed over the region. It is
- * never the manifest_hash field.
+ * never the manifest_hash field. The structure, and the digest it points to,
+ * are valid only until the callback returns: the digest lies in the caller's
+ * validation context.
  */
 typedef struct oca_signed_message {
     const uint8_t *region;      /**< The signed region. */
@@ -1203,11 +1215,23 @@ struct oca_callbacks {
      * hashes than the build enables reports the rest with
      * OCA_FAIL_CALLBACK_UNAVAILABLE.
      *
+     * The digest computed for the manifest hash is part of authentication:
+     * it is the digest a classical signature is verified against (see
+     * oca_check_signature()). So the callback must return the digest of the
+     * bytes it was given in this call, or a failure. A backend that can
+     * return the result of an earlier operation, because a fault skipped the
+     * start of this one or its wait for completion, hands the verifier the
+     * digest of the earlier message. Clear the engine's result once it is
+     * read, and tie its completion to the operation in hand.
+     *
      * @param[in]  type        Which digest to compute: the manifest's
      *                         manifest_hash_type or payload_hash_type.
      * @param[in]  msg         Bytes to digest.
      * @param[in]  msg_len     Length of @p msg. May be zero.
-     * @param[out] out_digest  Receives exactly @p digest_len bytes.
+     * @param[out] out_digest  Receives exactly @p digest_len bytes, and never
+     *                         more: for the manifest hash it is a buffer of
+     *                         OCA_HASH_MAX_DIGEST_SIZE bytes in the caller's
+     *                         validation context.
      * @param[in]  digest_len  The digest size of @p type.
      * @retval OCA_OK                        Digest written.
      * @retval OCA_FAIL_CALLBACK_UNAVAILABLE No implementation is wired for
@@ -2226,13 +2250,13 @@ oca_result_t oca_check_demotion_control(const uint8_t *body);
  * oca_check_signature() hands it to the verifier when it is the digest the
  * signature is over, so the signed region is hashed once.
  *
- * @param[in]     body  Whole variant body. See the length contract above.
- * @param[in]     cb    Callback table; cb->hash is required.
- * @param[in,out] ctx   Receives the digest and its hash type when the digest
- *                      matches. A digest it already held is cleared first, so
- *                      a check that refuses leaves none recorded. May be NULL:
- *                      the digest is then not kept, and the verifier is handed
- *                      none.
+ * @param[in]  body  Whole variant body. See the length contract above.
+ * @param[in]  cb    Callback table; cb->hash is required.
+ * @param[out] ctx   The callback writes the digest here. Its hash type and
+ *                   @p body are recorded with it once the digest has matched.
+ *                   A record it already held is cleared first, so a check that
+ *                   refuses leaves none. May be NULL: the digest is then not
+ *                   kept, and the verifier is handed none.
  * @retval OCA_OK                          Recomputed digest matches.
  * @retval OCA_FAIL_INVALID_ARG            @p body or @p cb was NULL.
  * @retval OCA_FAIL_ALGORITHM_NOT_ENABLED  manifest_hash_type names a digest
@@ -2275,12 +2299,20 @@ oca_result_t oca_check_manifest_hash(
  * each class's signing description is held to this build again, as
  * oca_check_signing_description() holds it, before that class's verifier runs.
  *
- * A classical verifier is handed the digest oca_check_manifest_hash() recorded
- * in @p ctx, when its hash is the one that class's algorithm signs a digest
- * of. Otherwise it is handed the signed region alone, and hashes it. A digest
- * that is all zero is never handed over: it is what a buffer nothing wrote
- * holds, and ECDSA accepts a signature forged for it from the public key
- * alone.
+ * A verifier is handed the digest oca_check_manifest_hash() recorded in
+ * @p ctx when all four of these hold, and the signed region alone otherwise:
+ *
+ *   - the class's algorithm signs a digest, which every classical one does
+ *     and ML-DSA does not;
+ *   - the recorded digest is of the hash that algorithm signs a digest of;
+ *   - it was computed from this @p body: the pointer is the one the hash
+ *     check was given;
+ *   - it is not all zero. That is what a buffer nothing wrote holds, and
+ *     ECDSA accepts a signature forged for it from the public key alone.
+ *
+ * A digest is handed over once. This check clears the record when it hands
+ * the digest to a verifier, so a second call gets the region alone until the
+ * hash check has run again.
  *
  * @param[in]     body  Whole variant body. See the length contract above.
  * @param[in]     cb    Callback table; cb->verify_signature is required under
