@@ -562,7 +562,7 @@ DEFERRED_FEATURE_NAMES = frozenset({
     "Verifier-key entry",
     "Co-signer entries",
     "Unsupported signature algorithm",
-    "Hash algorithms beyond SHA-256",
+    "Hash algorithms beyond SHA2-256 and SHA2-384",
     "HSM signing authority",
     "AWS signing authority for ML-DSA",
     "integrator-defined encoding",

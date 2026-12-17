@@ -14,7 +14,7 @@ Build sequence (offsets parameterized by the variant descriptor):
      → bytes [0, variant.signed_region_end) (the signed region, ending in the
        variant trailer).
   2. compute_manifest_hash(signed_region, variant=...) → 64-byte field
-     (digest + zero pad; SHA-256, per manifest_hash_type).
+     (digest + zero pad; the hash manifest_hash_type names).
   3. build_unsigned_tail(signed_region, manifest_hash, payload_offset, variant=...)
      → bytes [variant.signed_region_end, variant.body_size).
   4. Concatenate → variant.body_size body, asserted at assembly time.

@@ -302,8 +302,13 @@ fail until it is done.
    (`tests/test_oca_primitive_enum_sync.py`,
    `tests/test_oca_build_config_generator.py`).
    The packer and the validator therefore gain it in one change, on by default.
-   The packer accepts only what the boot ROM does, so this also needs the
-   amendment to the cryptographic rules that `AGENTS.md` describes.
+   `AGENTS.md` lists the algorithms this tooling supports, so this also needs
+   the amendment to the cryptographic rules that it describes. A classical
+   algorithm also names the hash it signs a digest of in three places that
+   tests hold together: `CLASSIC_SIGNATURE_HASH_TYPES` in
+   `src/oca/constants.py`, `SIGNATURE_HASHES` in `gen_config.py`, and its row
+   in step 3. A hash starts in the packer too: `OcaClassicHashType` and
+   `HASH_CONSTRUCTORS` in `src/oca/constants.py`.
 2. **Name it in the public header.** A signature algorithm needs an
    enumerator equal to its code in `enum oca_primitive_type`, which lists the
    `oca_primitive_type_t` values, because the library hands the manifest's byte
@@ -349,6 +354,11 @@ fail until it is done.
    `UNIT_TEST_CONFIGURATIONS` in `tests/oca_fixtures/generator.py`. The
    code-point probe in `tests/test_oca_build_config_code_points.py` then holds
    its row to the generator's list, and its revocation bit to its definition.
+   A hash or a classical signature algorithm also joins `IMPLEMENTED_HASHES` or
+   `CLASSICAL_SIGNERS` in `test/unit_test.c`, the lists the unit tests walk; a
+   unit test fails until it does. A fixture that asserts secure boot joins
+   `_SIGNED_FIXTURES` in `tests/test_oca_c_validator_integration.py` the same
+   way.
 
 ### Prerequisites
 

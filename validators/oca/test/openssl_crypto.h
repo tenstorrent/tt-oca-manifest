@@ -17,7 +17,7 @@ oca_result_t openssl_hash(oca_hash_type_t type,
                           const uint8_t *msg, size_t msg_len,
                           uint8_t *out_digest, size_t digest_len);
 
-/* SHA-256 itself, which the harness also uses to digest anchored keys. */
+/* SHA-256 itself, which the harness uses to digest anchored keys. */
 oca_result_t openssl_sha256(const uint8_t *msg, size_t msg_len,
                             uint8_t out_digest[32]);
 

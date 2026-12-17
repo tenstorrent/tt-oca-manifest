@@ -31,7 +31,8 @@ SUPPORTED_SIGNATURE_TYPES = tuple(SIGNING_AUTHORITIES_BY_TYPE)
 
 @dataclass(frozen=True)
 class SignatureScheme:
-    """Configure signature parameters and available authorities beyond local"""
+    """What one signature type signs with: its digest, its KMS algorithm name,
+    and for ECDSA its curve and coordinate width."""
 
     # The digest the scheme signs. None when the scheme hashes the message
     # itself, as pure ML-DSA does.

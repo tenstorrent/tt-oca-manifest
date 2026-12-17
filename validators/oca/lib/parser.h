@@ -72,8 +72,9 @@ static inline uint64_t oca_le_u64(const uint8_t *p)
 /**
  * @brief One signature class's signing description, as checked.
  *
- * The signature and the public key, and the digest the class's algorithm
- * signs, which decides whether the verifier can be handed the manifest's.
+ * The signature, the public key, and the hash and size of the digest the
+ * class's algorithm signs. The signature check hands the verifier the
+ * manifest's digest only when it is of that hash.
  */
 typedef struct oca_class_blobs {
     oca_crypto_blob_t signature;   /**< The class's signature field. */

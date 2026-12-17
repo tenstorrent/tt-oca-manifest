@@ -211,8 +211,8 @@ def encrypted_config(tmp_path, signature_type, key_file):
 def test_an_encrypted_payload_is_hashed_with_the_bundles_hash(
         tmp_path, signature_type, key_file, hash_type):
     """payload_hash covers the ciphertext, with the hash the manifest names,
-    and the file that records the generated inputs is named for the whole
-    manifest digest, not its first 32 bytes."""
+    and the file that records the generated inputs is named for the last
+    eight hex digits of the whole manifest digest."""
     output = tmp_path / "out" / "encrypted.bin"
     bundle = oca_entry.pack_oca_bundle(
         encrypted_config(tmp_path, signature_type, key_file), output_path=str(output))

@@ -474,7 +474,7 @@ static oca_validation_context_t verified_for(const uint8_t *body,
 /* say. Normal cases need no call at all.                             */
 /* ------------------------------------------------------------------ */
 typedef struct {
-    /* Manifest body the tautological SHA-256 stubs read their answer out of. */
+    /* Manifest body the tautological hash stubs read their answer out of. */
     const uint8_t *hash_body;
     /* Where that body keeps its manifest_hash. Zero — never a real offset —
      * means the Classic position, so classical tests set nothing; a PQC-body
@@ -513,7 +513,7 @@ typedef struct {
     bool    fail_get_revoke_classic;
     bool    fail_get_revoke_pqc;
 
-    /* Ciphertext-aware SHA-256 state. The payload digest stub returns
+    /* Ciphertext-aware digest state. The payload digest stub returns
      * `ct_digest` when hashing the ciphertext (matched by pointer and length)
      * and all-zero for anything else, so the plaintext hash chain recomputes to
      * a known all-zero value. Clearing `return_ct_digest` is how a case makes
@@ -578,9 +578,9 @@ void test_fixture_reset(void)
     memset(&g_fx, 0, sizeof g_fx);
 }
 
-/* Tautological SHA-256: copy the manifest's embedded manifest_hash bytes
- * back out as the "computed" digest. Lets dispatch tests succeed without
- * a real SHA-256 implementation. */
+/* Tautological hash: copy the manifest's embedded manifest_hash bytes back
+ * out as the "computed" digest. Lets dispatch tests succeed without a real
+ * hash implementation. */
 static oca_result_t stub_hash_pass(oca_hash_type_t type,
                                    const uint8_t *msg, size_t msg_len,
                                    uint8_t *out, size_t digest_len)
@@ -636,8 +636,8 @@ static oca_result_t authorize_capture_cb(const oca_crypto_blob_t *public_key,
     return OCA_OK;
 }
 
-/* Real SHA-256-like behavior for the tamper test: returns a different
- * digest if any byte in msg differs from a baseline. */
+/* Hash-like behavior for the tamper test: returns a different digest if any
+ * byte in msg differs from a baseline. */
 static oca_result_t stub_hash_fail(oca_hash_type_t type,
                                    const uint8_t *msg, size_t msg_len,
                                    uint8_t *out, size_t digest_len)
@@ -1643,7 +1643,7 @@ TEST(test_validate_happy_path_full_pipeline)
  * below needs it; defined with the other TOC writers. */
 static void toc_put_u64(uint8_t *p, uint64_t v);
 
-/* Ciphertext-aware SHA-256 stub: returns `ct_digest` when hashing the
+/* Ciphertext-aware digest stub: returns `ct_digest` when hashing the
  * ciphertext (matched by pointer + length), all-zero for every other input —
  * so the plaintext hash-chain recomputes to a known all-zero value. */
 static oca_result_t payload_hash_stub(oca_hash_type_t type,
