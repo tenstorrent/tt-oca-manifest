@@ -12,6 +12,7 @@
 
 #include "oca_validator.h"
 
+#include "algorithms.h"
 #include "identity.h"
 #include "lifecycle.h"
 #include "oca_layout.h"
@@ -100,6 +101,7 @@ const char *oca_result_str(oca_result_t r)
                                                 return "SIGNATURE_ALGORITHM_REVOKED";
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:    return "ALGORITHM_NOT_ENABLED";
         case OCA_FAIL_ALGORITHM_RESERVED:       return "ALGORITHM_RESERVED";
+        case OCA_FAIL_SIGNATURE_DIGEST_REQUIRED: return "SIGNATURE_DIGEST_REQUIRED";
     }
     return "UNKNOWN";
 }
@@ -201,6 +203,14 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_posture_met             = OCA_SECURE_FALSE;
     ctx->secure_boot_authenticated           = OCA_SECURE_FALSE;
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
+    ctx->manifest_digest_type                = 0u;
+    ctx->manifest_digest_body                = 0;
+#if !OCA_CFG_SECURE_BOOT_DISABLED
+    /* The signature check must never find zeros in a buffer nothing wrote. A
+     * build without secure boot hands the digest to no verifier, and its hash
+     * check marks the buffer before the callback writes it. */
+    oca_digest_mark_unwritten(ctx->manifest_digest, sizeof ctx->manifest_digest);
+#endif
 }
 
 /* ------------------------------------------------------------------ */
@@ -226,11 +236,12 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      * "nothing established".
      *
      * The context records what THIS validation established; anything carried in
-     * from a previous run is never correct. The field that would carry is
+     * from a previous run is never correct. One field that would carry is
      * secure_boot_authenticated, which is exactly the one deciding whether an
      * encrypted payload may be decrypted, so a forgotten
      * oca_validation_context_init() must not be the difference between refusing
-     * and decrypting. */
+     * and decrypting. Another is the recorded digest, which a signature is
+     * verified against. */
     oca_validation_context_init(vctx);
 
     if (body == 0) {
@@ -278,8 +289,10 @@ oca_result_t oca_validate_manifest(const uint8_t *body,
      *
      * This is NOT a trust boundary. manifest_hash sits in the unsigned tail, so
      * anyone editing the manifest recomputes it freely — it catches corruption,
-     * not tampering. Authenticity is established by oca_check_signature below. */
-    r = oca_check_manifest_hash(body, cb);
+     * not tampering. Authenticity is established by oca_check_signature below.
+     * The digest computed here is kept in the context for it: the verifier is
+     * handed that digest, and never the manifest_hash field. */
+    r = oca_check_manifest_hash(body, cb, vctx);
     if (r != OCA_OK) return r;
 
     /* Structural statements about the manifest's own fields, decided from the

@@ -100,7 +100,7 @@ def _validate_classic_manifest(bundle):
     # manifest_hash must recompute over the signed region.
     signed = body[: oca_consts.OCA_CLASSIC_SIGNED_REGION_END]
     embedded = body[oca_consts.OFF_MANIFEST_HASH:
-                    oca_consts.OFF_MANIFEST_HASH + oca_consts.MANIFEST_HASH_DIGEST_SIZE]
+                    oca_consts.OFF_MANIFEST_HASH + hashlib.sha256().digest_size]
     assert embedded == hashlib.sha256(signed).digest(), "manifest_hash recompute"
 
     # When the manifest declares secure boot, the embedded signature must verify
@@ -132,7 +132,7 @@ def test_signed_pqc_example_builds_and_validates(cfg, classes, tmp_path):
 
     region = manifest_reader.signed_region(body)
     embedded = body[oca_consts.OFF_PQC_MANIFEST_HASH:
-                    oca_consts.OFF_PQC_MANIFEST_HASH + oca_consts.MANIFEST_HASH_DIGEST_SIZE]
+                    oca_consts.OFF_PQC_MANIFEST_HASH + hashlib.sha256().digest_size]
     assert embedded == hashlib.sha256(region).digest(), "manifest_hash recompute"
 
     control = body[oca_consts.OFF_SECURE_BOOT_CONTROL]

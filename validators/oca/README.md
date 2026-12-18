@@ -174,39 +174,27 @@ Verified as a drop-in — 4.4.1 produces the same results as 3.81 for every targ
 with no warnings. On the bundled 3.81, `make clean` between variants is the
 workaround.
 
-Expected `make check` output (tail) — every unit test + every fixture
-round-trip passes:
+Expected `make check` output (tail): the unit tests' summary, one `PASS:` line
+for each fixture under `test/fixtures/configs/`, then the sweep's summary. `N`
+stands for a count, which grows as tests and fixtures are added:
 
 ```
-351/351 passed
+N/N passed
 PASS: all_constraints
 PASS: basic
-PASS: control_plane
-PASS: encrypted_aes
-PASS: encrypted_aes_pqc
-PASS: encrypted_aes_pqc_mldsa
-PASS: multi_image
-PASS: pqc_basic
-PASS: pqc_hybrid_ecdsa
-PASS: pqc_hybrid_rsa
-PASS: pqc_secure_mldsa
-PASS: pqc_secure_rsa
-PASS: secure_ecdsa
-PASS: secure_rsa
-PASS: secure_rsa_der
-PASS: secure_rsa_e3
+...
 PASS: secure_rsa_e3_der
-17/17 passed
+N/N passed
 check: complete
 ```
 
-(Counts grow as tests and fixtures are added; the shape is what matters — every
-unit test and every fixture round-trip passes.)
+Every unit test and every fixture round-trip passes, so the two numbers of each
+summary are equal.
 
 `make check` runs the unit tests under the build configuration it is given.
 pytest runs them again under configurations that, between them, turn off each
-variant, each signature algorithm, each DER encoding, each cipher and payload
-encryption as a whole (`tests/test_oca_build_config_matrix.py`). A test whose
+variant, each hash, each signature algorithm, each DER encoding, each cipher and
+payload encryption as a whole (`tests/test_oca_build_config_matrix.py`). A test whose
 fixtures need something a configuration can turn off registers with
 `RUN_TEST_IF(needs, test)`, `needs` being an expression over the settings. In a
 build without it, the driver prints `NOT RUN: <test> (needs ...)` and counts it
@@ -226,9 +214,11 @@ out — every row from `[secure_boot]` down — is off.
 | `[limits] toc_max_images` | `256` | Cap on payload TOC entries this build will process (exposed to code as `OCA_TOC_MAX_IMAGES`). |
 | `[hardening] recheck_security_version` | `true` | Re-evaluate anti-rollback after the signature verifies (`OCA_RECHECK_SECURITY_VERSION`). |
 | `[secure_boot] disabled` | `false` | Declare a build that verifies no signature, and compile out the code that would. Required when no signature algorithm is on; refused alongside one, or alongside payload encryption. |
-| `[hash] sha2_256` | `true` | Compute SHA2-256 for `manifest_hash_type` and `payload_hash_type`. At least one hash must be on. |
+| `[hash] sha2_256` | `true` | Compute SHA2-256 for `manifest_hash_type` and `payload_hash_type`. At least one hash must be on. Turning it off does not remove SHA-256 from a part that decrypts payloads: the key derivation is HMAC-SHA-256. |
+| `[hash] sha2_384` | `true` | Compute SHA2-384 for `manifest_hash_type` and `payload_hash_type`. The packer hashes every bundle it signs with ECDSA P-384 this way, so a build that verifies P-384 needs this to accept them; the generator prints a note for a signature algorithm enabled without its hash. |
 | `[signature_classic] rsa_3072_pkcs1v15_sha256` | `true` | Verify RSA-3072, RSASSA-PKCS1-v1_5, SHA-256. |
 | `[signature_classic] ecdsa_p256_sha256` | `true` | Verify ECDSA P-256, SHA-256. |
+| `[signature_classic] ecdsa_p384_sha384` | `true` | Verify ECDSA P-384, SHA-384. |
 | `[signature_pqc] ml_dsa_87` | `true` | Verify FIPS 204 ML-DSA-87. Needs `[variants] oca_pqc`. |
 | `[der] rsa_public_key` | `true` | Accept DER (PKCS#1) RSA public keys. Needs an RSA algorithm. |
 | `[der] ecdsa_signature` | `true` | Accept DER ECDSA signatures. Needs an ECDSA algorithm. |
@@ -295,8 +285,15 @@ fail until it is done.
    (`tests/test_oca_primitive_enum_sync.py`,
    `tests/test_oca_build_config_generator.py`).
    The packer and the validator therefore gain it in one change, on by default.
-   The packer accepts only what the boot ROM does, so this also needs the
-   amendment to the cryptographic rules that `AGENTS.md` describes.
+   `AGENTS.md` lists the algorithms this tooling supports, so this also needs
+   the amendment to the cryptographic rules that it describes. A classical
+   algorithm also names the hash it signs a digest of in three places that
+   tests hold together: its scheme in `SIGNATURE_SCHEMES` in
+   `src/manifest_signing.py`, which the packer's
+   `CLASSIC_SIGNATURE_HASH_TYPES` is read from, `SIGNATURE_HASHES` in
+   `gen_config.py`, and its row in step 3. The scheme's `kms_algorithm` also
+   decides whether the type signs through `aws`. A hash starts in the packer
+   too: `OcaClassicHashType` and `HASH_CONSTRUCTORS` in `src/oca/constants.py`.
 2. **Name it in the public header.** A signature algorithm needs an
    enumerator equal to its code in `enum oca_primitive_type`, which lists the
    `oca_primitive_type_t` values, because the library hands the manifest's byte
@@ -307,11 +304,18 @@ fail until it is done.
    type its callback receives.
 3. **Add its row to `lib/algorithms.c`**, under `#if` of its macro and in the
    shape of the rows already there, with the sizes the format's encoded-length
-   tables fix. A KDF or key source has no table; add its value to
-   `oca_kdf_status()` or `oca_key_source_status()` the same way.
-4. **A hash wider than 32 bytes** raises `OCA_HASH_MAX_DIGEST_SIZE` in
-   `lib/algorithms.h`, the width of every digest buffer. It cannot pass the
-   64-byte hash fields, and a row wider than it stops the build.
+   tables fix. A signature row also names the hash the algorithm signs a
+   digest of, after its type, or `SIGNS_THE_MESSAGE` when it signs the message
+   itself. The library hands the verifier the manifest's digest when the
+   manifest names that hash, and `tests/test_oca_build_config_code_points.py`
+   holds each row to the packer's `CLASSIC_SIGNATURE_HASH_TYPES`. A KDF or key
+   source has no table; add its value to `oca_kdf_status()` or
+   `oca_key_source_status()` the same way.
+4. **A hash wider than 48 bytes** raises `OCA_HASH_MAX_DIGEST_SIZE` in
+   `lib/algorithms.h`, the width of the library's own digest buffers. It cannot
+   pass the 64-byte hash fields, and a row wider than it stops the build. The
+   validation context's buffer is already as wide as a hash field
+   (`OCA_MANIFEST_DIGEST_BUFFER_SIZE`), so the context does not change size.
 5. **An algorithm with a DER form** shares its `[der]` switch: add its setting
    to that switch's `requires` in `gen_config.py`, and give its row the
    switch's DER macro from `lib/algorithms.c`.
@@ -320,7 +324,8 @@ fail until it is done.
 7. **Add the macro to `lib/oca_config_check.h`**: a missing-setting guard, a
    line in the 0-or-1 check, and every guard that names the macros of its kind.
    Those are the signature guards (no algorithm, and `[secure_boot] disabled`),
-   the PQC-variant guard, the no-hash guard and the payload-encryption guards.
+   the guard of its `[der]` switch, the PQC-variant guard, the no-hash guard
+   and the payload-encryption guards.
    The guard that pairs the cipher, KDF and key source compares one of each, so
    a second KDF or key source means rewriting it to compare any of each. Add it
    to the build guard's name too, in `OCA_BUILD_GUARD_NAME()` and
@@ -334,6 +339,11 @@ fail until it is done.
    `UNIT_TEST_CONFIGURATIONS` in `tests/oca_fixtures/generator.py`. The
    code-point probe in `tests/test_oca_build_config_code_points.py` then holds
    its row to the generator's list, and its revocation bit to its definition.
+   A hash or a classical signature algorithm also joins `IMPLEMENTED_HASHES` or
+   `CLASSICAL_SIGNERS` in `test/unit_test.c`, the lists the unit tests walk; a
+   unit test fails until it does. A fixture that asserts secure boot joins
+   `_SIGNED_FIXTURES` in `tests/test_oca_c_validator_integration.py` the same
+   way.
 
 ### Prerequisites
 
@@ -397,9 +407,9 @@ upon on the current boot path is rejected too.
 | Manifest field | Supported value(s) | Notes |
 |----------------|--------------------|-------|
 | manifest format (magic) | `OCAC` (classic), `OCAP` (PQC) | one library parses both; magic selects the path |
-| `manifest_hash_type` | SHA2-256 (`0x01`) | computed by the host `hash` callback; any other digest the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED` before anything is hashed, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
-| `payload_hash_type` | SHA2-256 (`0x01`) | covers `payload_hash`, the chain and every TOC entry hash; refused like `manifest_hash_type` when a payload is declared, by `oca_validate_manifest()` before the signature and again at the payload stage. `payload_hash` and `payload_hash_chain` must be zero past the digest, as `manifest_hash` must, or the payload is refused with `OCA_FAIL_PAYLOAD_HASH` or `OCA_FAIL_PAYLOAD_HASH_CHAIN` |
-| `signature_type_classic` | RSA-3072-PKCS#1v1.5-SHA256 (`0x01`), ECDSA-P256-SHA256 (`0x05`) | the primitive is passed to the host `verify_signature` callback; the callback owns the math. Under secure boot, any other algorithm the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
+| `manifest_hash_type` | SHA2-256 (`0x01`), SHA2-384 (`0x02`) | computed by the host `hash` callback, and compared over the whole digest of the type named: 32 or 48 bytes. Each can be turned off in `[hash]`; one that is, and any other digest the format defines, is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED` before anything is hashed, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
+| `payload_hash_type` | SHA2-256 (`0x01`), SHA2-384 (`0x02`) | covers `payload_hash`, the chain and every TOC entry hash. It is judged by its own value: the library does not require it to be the manifest's hash type, though the packer writes one hash for both. Refused like `manifest_hash_type` when a payload is declared, by `oca_validate_manifest()` before the signature and again at the payload stage. `payload_hash` and `payload_hash_chain` must be zero past the digest, as `manifest_hash` must, or the payload is refused with `OCA_FAIL_PAYLOAD_HASH` or `OCA_FAIL_PAYLOAD_HASH_CHAIN` |
+| `signature_type_classic` | RSA-3072-PKCS#1v1.5-SHA256 (`0x01`), ECDSA-P256-SHA256 (`0x05`), ECDSA-P384-SHA384 (`0x06`) | the primitive is passed to the host `verify_signature` callback; the callback owns the math. It is handed the digest the `hash` callback computed for `manifest_hash`, when `manifest_hash_type` is the hash the algorithm signs a digest of, and the signed region alone otherwise. Under secure boot, any other algorithm the format defines is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value with `OCA_FAIL_ALGORITHM_RESERVED` |
 | `signature_encoding_classic` / `public_key_encoding_classic` | raw (`0x02`); ASN.1 DER (`0x01`) for RSA public keys and ECDSA signatures | each DER encoding can be turned off in `[der]`, after which it is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`; DER for any other value is `OCA_FAIL_CRYPTO_FIELD_SIZE`. An integrator encoding (`0xF0`–`0xFF`) is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, any other value with `OCA_FAIL_ALGORITHM_RESERVED`. Under secure boot, every key and signature field of an enforced class must be zero past its declared size, or the manifest is refused with `OCA_FAIL_CRYPTO_FIELD_SIZE` |
 | `secure_boot_control` signature classes | classical, PQC, or both (hybrid) | under secure boot at least one class must be set, and the PQC class only on an `OCAP` manifest (else `OCA_FAIL_SIGNATURE_CLASS_CONTROL`); each enforced class's key is authorized against its own anchor family, and a hybrid manifest needs both signatures to verify |
 | `signature_type_pqc` | ML-DSA-87 (`0x33`) | pure FIPS 204 over the signed region, empty context; the host `verify_signature` callback owns the math. ML-DSA-44 / -65 and SLH-DSA are refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`, a reserved value (including `0x41` / `0x42`, held for FN-DSA) with `OCA_FAIL_ALGORITHM_RESERVED` |
@@ -416,7 +426,7 @@ the only structural constraint is that the TOC fit inside the payload — a boun
 that grows with the input, while the TOC's pairwise overlap check is
 O(`image_count`²). An 8 MiB payload admits 30393 entries and 4.6×10⁸ comparisons,
 and that work is reachable *before* any signature check when secure boot is
-disabled, since `manifest_hash` and `payload_hash` are unkeyed SHA-256 that
+disabled, since `manifest_hash` and `payload_hash` are unkeyed digests that
 anyone able to write flash can recompute.
 
 This build therefore caps `image_count` at `OCA_TOC_MAX_IMAGES` (256 by default,
@@ -455,15 +465,15 @@ state, so it is reproducible in every lifecycle state.
 **Not supported (rejected or not yet verified).** These are documented so an
 integrator knows the current boundary:
 
-- **Digests other than SHA2-256** — the format's SHA2-384/-512, SHA3 and
-  SHAKE256 digests are listed in `[hash]` but not implemented, so a manifest
+- **Digests other than SHA2-256 and SHA2-384** — the format's SHA2-512, SHA3
+  and SHAKE256 digests are listed in `[hash]` but not implemented, so a manifest
   naming one is refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`.
-- **Signature algorithms other than RSA-3072-PKCS#1v1.5, ECDSA-P256 and
-  ML-DSA-87** — the library has no rules for the format's other RSA, ECDSA,
-  EdDSA, ML-DSA and SLH-DSA algorithms, so no build configuration can turn one
-  on (the generator stops the build). Manifests naming them are refused with
-  `OCA_FAIL_ALGORITHM_NOT_ENABLED`. "Implementing an algorithm" above lists
-  every step of adding one.
+- **Signature algorithms other than RSA-3072-PKCS#1v1.5, ECDSA-P256,
+  ECDSA-P384 and ML-DSA-87** — the library has no rules for the format's other
+  RSA, ECDSA, EdDSA, ML-DSA and SLH-DSA algorithms, so no build configuration
+  can turn one on (the generator stops the build). Manifests naming them are
+  refused with `OCA_FAIL_ALGORITHM_NOT_ENABLED`. "Implementing an algorithm"
+  above lists every step of adding one.
 - **Composite CBC-HMAC and AEAD (e.g. GCM-SIV) encryption modes, SM4, KDFs
   other than SP 800-108r1 with HMAC-SHA-256, and the KEM-unwrapped DEK**
   (`input_key_source` b010) — only plain AES-128-CBC and AES-256-CBC, derived

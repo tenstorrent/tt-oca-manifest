@@ -87,11 +87,17 @@
 #ifndef OCA_CFG_HASH_SHA2_256
 #error "oca_config.h is missing OCA_CFG_HASH_SHA2_256; regenerate it"
 #endif
+#ifndef OCA_CFG_HASH_SHA2_384
+#error "oca_config.h is missing OCA_CFG_HASH_SHA2_384; regenerate it"
+#endif
 #ifndef OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256
 #error "oca_config.h is missing OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256; regenerate it"
 #endif
 #ifndef OCA_CFG_SIG_ECDSA_P256_SHA256
 #error "oca_config.h is missing OCA_CFG_SIG_ECDSA_P256_SHA256; regenerate it"
+#endif
+#ifndef OCA_CFG_SIG_ECDSA_P384_SHA384
+#error "oca_config.h is missing OCA_CFG_SIG_ECDSA_P384_SHA384; regenerate it"
 #endif
 #ifndef OCA_CFG_SIG_ML_DSA_87
 #error "oca_config.h is missing OCA_CFG_SIG_ML_DSA_87; regenerate it"
@@ -128,8 +134,10 @@
     || !OCA_CFG_IS_SWITCH(OCA_CFG_RECHECK_SECURITY_VERSION) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_SECURE_BOOT_DISABLED) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_HASH_SHA2_256) \
+    || !OCA_CFG_IS_SWITCH(OCA_CFG_HASH_SHA2_384) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_SIG_ECDSA_P256_SHA256) \
+    || !OCA_CFG_IS_SWITCH(OCA_CFG_SIG_ECDSA_P384_SHA384) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_SIG_ML_DSA_87) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_DER_RSA_PUBLIC_KEY) \
     || !OCA_CFG_IS_SWITCH(OCA_CFG_DER_ECDSA_SIGNATURE) \
@@ -145,7 +153,7 @@
 #error "oca_config.h enables no manifest variant; [variants] must enable oca_classic or oca_pqc"
 #endif
 
-#if !OCA_CFG_HASH_SHA2_256
+#if !OCA_CFG_HASH_SHA2_256 && !OCA_CFG_HASH_SHA2_384
 #error "oca_config.h enables no hash; every manifest carries a manifest_hash"
 #endif
 
@@ -153,11 +161,13 @@
  * decrypts nothing: a payload is decrypted only once its manifest's signature
  * verifies. */
 #if !OCA_CFG_SECURE_BOOT_DISABLED && !OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256 \
-    && !OCA_CFG_SIG_ECDSA_P256_SHA256 && !OCA_CFG_SIG_ML_DSA_87
+    && !OCA_CFG_SIG_ECDSA_P256_SHA256 && !OCA_CFG_SIG_ECDSA_P384_SHA384 \
+    && !OCA_CFG_SIG_ML_DSA_87
 #error "oca_config.h enables no signature algorithm without [secure_boot] disabled"
 #endif
 #if OCA_CFG_SECURE_BOOT_DISABLED && (OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256 \
-    || OCA_CFG_SIG_ECDSA_P256_SHA256 || OCA_CFG_SIG_ML_DSA_87)
+    || OCA_CFG_SIG_ECDSA_P256_SHA256 || OCA_CFG_SIG_ECDSA_P384_SHA384 \
+    || OCA_CFG_SIG_ML_DSA_87)
 #error "oca_config.h declares [secure_boot] disabled but enables a signature algorithm"
 #endif
 #if OCA_CFG_SECURE_BOOT_DISABLED && (OCA_CFG_CIPHER_AES_128_CBC \
@@ -181,7 +191,8 @@
 #if OCA_CFG_DER_RSA_PUBLIC_KEY && !OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256
 #error "oca_config.h enables [der] rsa_public_key without an RSA signature algorithm"
 #endif
-#if OCA_CFG_DER_ECDSA_SIGNATURE && !OCA_CFG_SIG_ECDSA_P256_SHA256
+#if OCA_CFG_DER_ECDSA_SIGNATURE && !OCA_CFG_SIG_ECDSA_P256_SHA256 \
+    && !OCA_CFG_SIG_ECDSA_P384_SHA384
 #error "oca_config.h enables [der] ecdsa_signature without an ECDSA signature algorithm"
 #endif
 
@@ -199,8 +210,10 @@
 #define OCA_BUILD_GUARD_NAME(prefix) OCA_BUILD_GUARD_EXPAND(prefix, \
     OCA_CFG_VARIANT_CLASSIC, OCA_CFG_VARIANT_PQC, OCA_CFG_TOC_MAX_IMAGES, \
     OCA_CFG_RECHECK_SECURITY_VERSION, OCA_CFG_SECURE_BOOT_DISABLED, \
-    OCA_CFG_HASH_SHA2_256, OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256, \
-    OCA_CFG_SIG_ECDSA_P256_SHA256, OCA_CFG_SIG_ML_DSA_87, \
+    OCA_CFG_HASH_SHA2_256, OCA_CFG_HASH_SHA2_384, \
+    OCA_CFG_SIG_RSA_3072_PKCS1V15_SHA256, \
+    OCA_CFG_SIG_ECDSA_P256_SHA256, OCA_CFG_SIG_ECDSA_P384_SHA384, \
+    OCA_CFG_SIG_ML_DSA_87, \
     OCA_CFG_DER_RSA_PUBLIC_KEY, OCA_CFG_DER_ECDSA_SIGNATURE, \
     OCA_CFG_CIPHER_AES_128_CBC, OCA_CFG_CIPHER_AES_256_CBC, \
     OCA_CFG_KDF_SP800_108_HMAC_SHA256, OCA_CFG_KEY_SOURCE_PRESHARED)
@@ -215,16 +228,19 @@
 
 /** @brief Paste OCA_BUILD_GUARD_NAME()'s name from the settings' values. */
 #define OCA_BUILD_GUARD_PASTE(prefix, variant_classic, variant_pqc, toc_max_images, \
-    recheck_security_version, secure_boot_disabled, hash_sha2_256, \
-    sig_rsa_3072_pkcs1v15_sha256, sig_ecdsa_p256_sha256, sig_ml_dsa_87, \
+    recheck_security_version, secure_boot_disabled, hash_sha2_256, hash_sha2_384, \
+    sig_rsa_3072_pkcs1v15_sha256, sig_ecdsa_p256_sha256, sig_ecdsa_p384_sha384, \
+    sig_ml_dsa_87, \
     der_rsa_public_key, der_ecdsa_signature, cipher_aes_128_cbc, cipher_aes_256_cbc, \
     kdf_sp800_108_hmac_sha256, key_source_preshared) \
     prefix##_variant_classic_##variant_classic##_variant_pqc_##variant_pqc \
     ##_toc_max_images_##toc_max_images \
     ##_recheck_security_version_##recheck_security_version \
     ##_secure_boot_disabled_##secure_boot_disabled##_hash_sha2_256_##hash_sha2_256 \
+    ##_hash_sha2_384_##hash_sha2_384 \
     ##_sig_rsa_3072_pkcs1v15_sha256_##sig_rsa_3072_pkcs1v15_sha256 \
-    ##_sig_ecdsa_p256_sha256_##sig_ecdsa_p256_sha256##_sig_ml_dsa_87_##sig_ml_dsa_87 \
+    ##_sig_ecdsa_p256_sha256_##sig_ecdsa_p256_sha256 \
+    ##_sig_ecdsa_p384_sha384_##sig_ecdsa_p384_sha384##_sig_ml_dsa_87_##sig_ml_dsa_87 \
     ##_der_rsa_public_key_##der_rsa_public_key \
     ##_der_ecdsa_signature_##der_ecdsa_signature \
     ##_cipher_aes_128_cbc_##cipher_aes_128_cbc##_cipher_aes_256_cbc_##cipher_aes_256_cbc \

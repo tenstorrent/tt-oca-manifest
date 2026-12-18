@@ -31,7 +31,7 @@ from tt_boot_manifest.oca.entry import pack_oca_bundle
 from tt_boot_manifest.oca.signing import (build_pqc_signing_key, build_signing_key,
                                           sign_signed_region, sign_signed_region_pqc)
 from tt_boot_manifest.utils import load_config
-from oca_fixtures import build_config
+from oca_fixtures import build_config, openssl_requirement
 
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,25 +48,11 @@ PASS_RE = re.compile(rb"^PASS: \w+ v\d+\.\d+\.\d+\n$")
 REQUIRE_VALIDATOR_ENV = "TT_BOOT_MANIFEST_REQUIRE_VALIDATOR"
 
 
-def _openssl_min_version() -> str:
-    """OPENSSL_MIN_VERSION from the validator Makefile, where it is set."""
-    with open(os.path.join(VALIDATOR_DIR, "Makefile")) as f:
-        return re.search(r"^OPENSSL_MIN_VERSION \?= (\S+)$", f.read(), re.M).group(1)
-
-
 def _validator_unavailable_reason():
     """Why this host cannot build the CLI, or None when it can."""
     if shutil.which("make") is None or shutil.which("pkg-config") is None:
         return "make + pkg-config required to build the OCA validator CLI"
-    minimum = _openssl_min_version()
-    if (subprocess.run(["pkg-config", "--exists", "openssl"]).returncode == 0
-            and subprocess.run(["pkg-config", f"--atleast-version={minimum}",
-                                "openssl"]).returncode != 0):
-        found = subprocess.run(["pkg-config", "--modversion", "openssl"],
-                               capture_output=True, text=True).stdout.strip()
-        return (f"the OCA validator CLI needs OpenSSL {minimum} or later for "
-                f"ML-DSA; pkg-config reports {found}")
-    return None
+    return openssl_requirement.too_old_reason()
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -162,7 +148,9 @@ def _run_cli_at(cli: str, args: list[str]) -> subprocess.CompletedProcess:
     ["basic", "control_plane", "secure_rsa", "secure_ecdsa", "all_constraints",
      "pqc_basic", "pqc_secure_rsa", "encrypted_aes", "encrypted_aes_pqc",
      "multi_image", "secure_rsa_e3", "secure_rsa_der", "secure_rsa_e3_der",
-     "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa"],
+     "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa",
+     "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384",
+     "basic_sha384", "encrypted_aes_ecdsa_p384", "pqc_secure_mldsa_sha384"],
 )
 def test_cli_pass_for_each_fixture(fixture):
     bin_path = _pack_fixture(fixture)
@@ -438,11 +426,23 @@ def _asserts_secure_boot(fixture: str) -> bool:
     return bool(load_config(os.path.join(FIXTURE_DIR, f"{fixture}.yaml"))["secure_boot"])
 
 
+def _hashed_with_sha2_256(fixture: str) -> bool:
+    """Whether the packed fixture names SHA2-256, the one hash the hash-only
+    build computes, for both of its hash types."""
+    with open(_pack_fixture(fixture), "rb") as handle:
+        body = handle.read(oca_constants.CLASSIC_VARIANT.body_size)
+    return (body[oca_constants.OFF_MANIFEST_HASH_TYPE] == 0x01
+            and body[oca_constants.OFF_PAYLOAD_HASH_TYPE] == 0x01)
+
+
 def test_the_hash_only_sweep_covers_both_outcomes():
     """The sweep below must hold at least one fixture on each side, or one
     half of it would pass without checking anything."""
     asserting = [fixture for fixture in _FIXTURES if _asserts_secure_boot(fixture)]
     assert asserting and len(asserting) < len(_FIXTURES), asserting
+    other_hash = [fixture for fixture in _FIXTURES
+                  if not _asserts_secure_boot(fixture) and not _hashed_with_sha2_256(fixture)]
+    assert other_hash == ["basic_sha384"]
 
 
 def test_the_hash_only_cli_is_built_without_secure_boot():
@@ -457,12 +457,13 @@ def test_the_hash_only_cli_is_built_without_secure_boot():
 @pytest.mark.parametrize("fixture", _FIXTURES)
 def test_hash_only_cli_passes_cleartext_and_refuses_secure_boot(fixture):
     """Every fixture runs through the hash-only CLI with the flags it needs.
-    A manifest that does not assert secure boot passes. One that does,
-    whether signed, hybrid or encrypted, is refused as needing an algorithm
-    this build leaves out."""
+    A manifest that does not assert secure boot, hashed with SHA2-256, passes.
+    One that asserts secure boot, whether signed, hybrid or encrypted, is
+    refused as needing an algorithm this build leaves out, and so is one
+    hashed with SHA2-384."""
     cli = _gated_cli("hash-only")
     result = _run_cli_at(cli, ["--manifest", _pack_fixture(fixture), *_read_flags(fixture)])
-    if _asserts_secure_boot(fixture):
+    if _asserts_secure_boot(fixture) or not _hashed_with_sha2_256(fixture):
         assert result.returncode == 1, result.stderr
         assert re.match(rb"^FAIL: ALGORITHM_NOT_ENABLED: ", result.stderr), result.stderr
         assert result.stdout == b""
@@ -522,14 +523,17 @@ def test_hash_only_cli_rejects_a_tampered_payload(tmp_path):
 
 _PAYLOAD_SECRET = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
 _WRONG_SECRET = "11" * 32
-_ENC_BODY_SIZE = {"encrypted_aes": 4096, "encrypted_aes_pqc": 36864}
+_ENC_BODY_SIZE = {"encrypted_aes": 4096, "encrypted_aes_pqc": 36864,
+                  "encrypted_aes_ecdsa_p384": 4096}
 
 
 @pytest.mark.parametrize("fixture",
-                         ["encrypted_aes", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa"])
+                         ["encrypted_aes", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
+                          "encrypted_aes_ecdsa_p384"])
 def test_cli_encrypted_payload_roundtrips(fixture, tmp_path):
     """Correct secret → PASS, and the emitted plaintext is the decrypted
-    payload (PTOC-prefixed). Covers both variants and both signature classes."""
+    payload (PTOC-prefixed). Covers both variants, both signature classes and
+    both hashes."""
     bin_path = _pack_fixture(fixture)
     out = tmp_path / "plain.bin"
     result = _run_cli(["--manifest", bin_path, "--trust-any-root-key",
@@ -582,11 +586,12 @@ def test_cli_encrypted_secret_and_plaintext_not_leaked(tmp_path):
     assert plaintext[:32] not in combined, "plaintext leaked to output"
 
 
-def test_cli_encrypted_tampered_ciphertext_fails_before_decrypt(tmp_path):
-    src = _pack_fixture("encrypted_aes")
+@pytest.mark.parametrize("fixture", ["encrypted_aes", "encrypted_aes_ecdsa_p384"])
+def test_cli_encrypted_tampered_ciphertext_fails_before_decrypt(tmp_path, fixture):
+    src = _pack_fixture(fixture)
     tampered = tmp_path / "tampered.bin"
     data = bytearray(open(src, "rb").read())
-    data[_ENC_BODY_SIZE["encrypted_aes"] + 16] ^= 0xFF  # flip a ciphertext byte
+    data[_ENC_BODY_SIZE[fixture] + 16] ^= 0xFF  # flip a ciphertext byte
     tampered.write_bytes(bytes(data))
     result = _run_cli(["--manifest", str(tampered), "--trust-any-root-key",
                        "--payload-secret", _PAYLOAD_SECRET])
@@ -634,15 +639,25 @@ def _set_entry_u64(data: bytearray, index: int, field_offset: int, value: int) -
     data[base:base + 8] = value.to_bytes(8, "little")
 
 
+# The digests the default build computes, by hash type value.
+_HASHLIB = {0x01: hashlib.sha256, 0x02: hashlib.sha384}
+
+
+def _hash_field(digest: bytes) -> bytes:
+    """A digest as a hash field holds it: at the start, zero after it."""
+    from tt_boot_manifest.oca import constants as oca_consts
+    return digest.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
+
+
 def _reseal_cleartext_bundle(data: bytearray) -> None:
     """Recompute payload_hash, payload_hash_chain, and manifest_hash in place for
-    an unsigned cleartext Classic bundle, so only a deliberate defect remains."""
-    import hashlib
-
+    an unsigned cleartext Classic bundle, each with the hash the body names, so
+    only a deliberate defect remains."""
     from tt_boot_manifest.oca import constants as oca_consts
 
     body = oca_consts.OCA_CLASSIC_BODY_SIZE
-    digest_size = oca_consts.MANIFEST_HASH_DIGEST_SIZE
+    payload_digest = _HASHLIB[data[oca_consts.OFF_PAYLOAD_HASH_TYPE]]
+    manifest_digest = _HASHLIB[data[oca_consts.OFF_MANIFEST_HASH_TYPE]]
     payload = bytes(data[body:])
 
     hashed_len = int.from_bytes(
@@ -650,22 +665,24 @@ def _reseal_cleartext_bundle(data: bytearray) -> None:
              oca_consts.OFF_PAYLOAD_HASHED_LENGTH + 8], "little")
 
     # payload_hash covers the TOC region (payload_hashed_length bytes).
-    ph = hashlib.sha256(payload[:hashed_len]).digest()
-    data[oca_consts.OFF_PAYLOAD_HASH:oca_consts.OFF_PAYLOAD_HASH + digest_size] = ph
+    ph = payload_digest(payload[:hashed_len]).digest()
+    data[oca_consts.OFF_PAYLOAD_HASH:
+         oca_consts.OFF_PAYLOAD_HASH + oca_consts.HASH_FIELD_SIZE] = _hash_field(ph)
 
     # payload_hash_chain: H(TOC), then fold in H(image bytes) per stored entry.
-    chain = hashlib.sha256(payload[:hashed_len]).digest()
+    chain = payload_digest(payload[:hashed_len]).digest()
     for i in range(_toc_image_count(payload)):
         off = _entry_u64(payload, i, oca_consts.OFF_TOC_ENTRY_OFFSET)
         ln = _entry_u64(payload, i, oca_consts.OFF_TOC_ENTRY_LENGTH)
-        chain = hashlib.sha256(
-            chain + hashlib.sha256(payload[off:off + ln]).digest()).digest()
+        chain = payload_digest(
+            chain + payload_digest(payload[off:off + ln]).digest()).digest()
     data[oca_consts.OFF_PAYLOAD_HASH_CHAIN:
-         oca_consts.OFF_PAYLOAD_HASH_CHAIN + digest_size] = chain
+         oca_consts.OFF_PAYLOAD_HASH_CHAIN + oca_consts.HASH_FIELD_SIZE] = _hash_field(chain)
 
     # manifest_hash over the signed region (no signature: secure_boot is 0).
-    mh = hashlib.sha256(bytes(data[:oca_consts.OCA_CLASSIC_SIGNED_REGION_END])).digest()
-    data[oca_consts.OFF_MANIFEST_HASH:oca_consts.OFF_MANIFEST_HASH + digest_size] = mh
+    mh = manifest_digest(bytes(data[:oca_consts.OCA_CLASSIC_SIGNED_REGION_END])).digest()
+    data[oca_consts.OFF_MANIFEST_HASH:
+         oca_consts.OFF_MANIFEST_HASH + oca_consts.HASH_FIELD_SIZE] = _hash_field(mh)
 
 
 def _tampered_bundle(tmp_path, fixture: str, name: str, mutate, reseal: bool = True) -> str:
@@ -1351,14 +1368,18 @@ def _default_toc_max_images() -> int:
         return tomllib.load(handle)["limits"]["toc_max_images"]
 
 
-def _build_config_text(toc_max_images=256, rsa=True, ecdsa=True, ml_dsa=True,
-                       der_rsa=True, der_ecdsa=True, aes_128=True, aes_256=True,
-                       encryption=True) -> str:
+def _build_config_text(toc_max_images=256, rsa=True, ecdsa_p256=True, ecdsa_p384=True,
+                       ml_dsa=True, der_rsa=True, der_ecdsa=True, aes_128=True,
+                       aes_256=True, encryption=True, sha2_256=True,
+                       sha2_384=True) -> str:
     """A complete build configuration: the shipped default, with the given changes."""
     return build_config.config_text({
         "limits.toc_max_images": toc_max_images,
+        "hash.sha2_256": sha2_256,
+        "hash.sha2_384": sha2_384,
         "signature_classic.rsa_3072_pkcs1v15_sha256": rsa,
-        "signature_classic.ecdsa_p256_sha256": ecdsa,
+        "signature_classic.ecdsa_p256_sha256": ecdsa_p256,
+        "signature_classic.ecdsa_p384_sha384": ecdsa_p384,
         "signature_pqc.ml_dsa_87": ml_dsa,
         "der.rsa_public_key": der_rsa,
         "der.ecdsa_signature": der_ecdsa,
@@ -1487,7 +1508,7 @@ def test_the_toc_cap_follows_the_build_configuration(tmp_path):
 
 @pytest.fixture(scope="module")
 def ecdsa_raw_only_cli(tmp_path_factory):
-    """ECDSA P-256 with raw signatures only: no RSA, no ML-DSA, no DER."""
+    """ECDSA, both curves, with raw signatures only: no RSA, no ML-DSA, no DER."""
     return _configured_cli(str(tmp_path_factory.mktemp("ecdsa-raw-only")),
                            _build_config_text(rsa=False, ml_dsa=False,
                                               der_rsa=False, der_ecdsa=False))
@@ -1495,12 +1516,32 @@ def ecdsa_raw_only_cli(tmp_path_factory):
 
 @pytest.fixture(scope="module")
 def rsa_raw_only_cli(tmp_path_factory):
-    """RSA-3072 with raw public keys only, and AES-256-CBC only: no ECDSA, no
-    ML-DSA, no DER, no AES-128-CBC."""
+    """RSA-3072 with raw public keys only, AES-256-CBC only and SHA2-256 only:
+    no ECDSA, no ML-DSA, no DER, no AES-128-CBC, no SHA2-384."""
     return _configured_cli(str(tmp_path_factory.mktemp("rsa-raw-only")),
-                           _build_config_text(ecdsa=False, ml_dsa=False,
+                           _build_config_text(ecdsa_p256=False, ecdsa_p384=False,
+                                              ml_dsa=False, der_rsa=False,
+                                              der_ecdsa=False, aes_128=False,
+                                              sha2_384=False))
+
+
+@pytest.fixture(scope="module")
+def ecdsa_p384_only_cli(tmp_path_factory):
+    """ECDSA P-384 alone, with DER signatures, and SHA2-384 alone: no RSA, no
+    P-256, no ML-DSA, no SHA2-256."""
+    return _configured_cli(str(tmp_path_factory.mktemp("ecdsa-p384-only")),
+                           _build_config_text(rsa=False, ecdsa_p256=False, ml_dsa=False,
+                                              der_rsa=False, sha2_256=False))
+
+
+@pytest.fixture(scope="module")
+def ml_dsa_sha2_384_only_cli(tmp_path_factory):
+    """ML-DSA-87 alone, and SHA2-384 alone: no classical signature, no DER, no
+    SHA2-256, and so no payload encryption, whose key derivation needs it."""
+    return _configured_cli(str(tmp_path_factory.mktemp("ml-dsa-sha2-384-only")),
+                           _build_config_text(rsa=False, ecdsa_p256=False, ecdsa_p384=False,
                                               der_rsa=False, der_ecdsa=False,
-                                              aes_128=False))
+                                              encryption=False, sha2_256=False))
 
 
 @pytest.fixture(scope="module")
@@ -1515,13 +1556,30 @@ def no_encryption_cli(tmp_path_factory):
     ("ecdsa_raw_only_cli", "secure_rsa", "ALGORITHM_NOT_ENABLED"),
     ("ecdsa_raw_only_cli", "pqc_secure_mldsa", "ALGORITHM_NOT_ENABLED"),
     ("ecdsa_raw_only_cli", "pqc_hybrid_ecdsa", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_raw_only_cli", "secure_ecdsa_p384", "PASS"),
+    ("ecdsa_raw_only_cli", "secure_ecdsa_p384_der", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "secure_ecdsa_p384", "PASS"),
+    ("ecdsa_p384_only_cli", "secure_ecdsa_p384_der", "PASS"),
+    ("ecdsa_p384_only_cli", "secure_ecdsa", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "secure_rsa", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "pqc_hybrid_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "basic_sha384", "PASS"),
+    ("ecdsa_p384_only_cli", "encrypted_aes_ecdsa_p384", "PASS"),
+    ("ecdsa_p384_only_cli", "basic", "ALGORITHM_NOT_ENABLED"),
+    ("ecdsa_p384_only_cli", "pqc_basic", "ALGORITHM_NOT_ENABLED"),
+    ("rsa_raw_only_cli", "basic", "PASS"),
+    ("rsa_raw_only_cli", "basic_sha384", "ALGORITHM_NOT_ENABLED"),
+    ("rsa_raw_only_cli", "encrypted_aes_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "secure_rsa", "PASS"),
     ("rsa_raw_only_cli", "pqc_secure_rsa", "PASS"),
     ("rsa_raw_only_cli", "secure_rsa_der", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "secure_ecdsa", "ALGORITHM_NOT_ENABLED"),
+    ("rsa_raw_only_cli", "secure_ecdsa_p384", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "pqc_hybrid_rsa", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "encrypted_aes", "PASS"),
     ("rsa_raw_only_cli", "encrypted_aes_pqc", "ALGORITHM_NOT_ENABLED"),
+    ("ml_dsa_sha2_384_only_cli", "pqc_secure_mldsa_sha384", "PASS"),
+    ("ml_dsa_sha2_384_only_cli", "pqc_secure_mldsa", "ALGORITHM_NOT_ENABLED"),
     ("no_encryption_cli", "secure_rsa", "PASS"),
     ("no_encryption_cli", "encrypted_aes", "ALGORITHM_NOT_ENABLED"),
     ("no_encryption_cli", "encrypted_aes_pqc_mldsa", "ALGORITHM_NOT_ENABLED"),
@@ -2328,9 +2386,9 @@ def test_cli_reports_a_reason_for_every_refusal_it_can_produce(tmp_path):
 
 def _reseal_manifest_hash(data: bytearray) -> None:
     """Recompute manifest_hash over the signed region in place, for either
-    variant. Any signature over the region is left stale."""
-    import hashlib
-
+    variant, with the hash the body names; SHA-256 stands in for a type the
+    default build does not compute. Any signature over the region is left
+    stale."""
     from tt_boot_manifest.oca import constants as oca_consts
 
     if bytes(data[:4]) == oca_consts.OCAP_MAGIC:
@@ -2339,8 +2397,9 @@ def _reseal_manifest_hash(data: bytearray) -> None:
     else:
         region_end = oca_consts.OCA_CLASSIC_SIGNED_REGION_END
         hash_off = oca_consts.OFF_MANIFEST_HASH
-    digest = hashlib.sha256(bytes(data[:region_end])).digest()
-    data[hash_off:hash_off + len(digest)] = digest
+    digest_of = _HASHLIB.get(data[oca_consts.OFF_MANIFEST_HASH_TYPE], hashlib.sha256)
+    data[hash_off:hash_off + oca_consts.HASH_FIELD_SIZE] = _hash_field(
+        digest_of(bytes(data[:region_end])).digest())
 
 
 def _set_le(data: bytearray, offset: int, width: int, value: int) -> None:
@@ -2405,6 +2464,7 @@ def test_cli_help_documents_every_exit_code():
 RSA_F4_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "rsa_private_key.f4.pem")
 RSA_E3_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "rsa_private_key.e3.pem")
 EC_P256_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "ec_private_key.pem")
+EC_P384_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "ec_p384_private_key.pem")
 
 
 def _public_key_of(key_path: str):
@@ -2436,7 +2496,8 @@ def _rsa_der_key_digest(key_path: str) -> str:
 
 
 def _ec_raw_point_digest(public_key) -> str:
-    """SHA-256 of a P-256 key's 65-byte SEC1 uncompressed point."""
+    """SHA-256 of an EC key's SEC1 uncompressed point: 65 bytes for P-256, 97
+    for P-384."""
     from cryptography.hazmat.primitives import serialization
 
     return _sha256_hex(public_key.public_bytes(
@@ -2492,20 +2553,36 @@ def test_cli_rejects_a_malformed_root_key_digest(digest_first, bad_digest):
     ("secure_rsa_der", _rsa_der_key_digest, RSA_F4_KEY),
     ("secure_rsa_e3_der", _rsa_der_key_digest, RSA_E3_KEY),
     ("secure_ecdsa", _ec_raw_key_digest, EC_P256_KEY),
-], ids=["rsa-raw", "rsa-der", "rsa-e3-der", "ecdsa-raw"])
+    ("secure_ecdsa_p384", _ec_raw_key_digest, EC_P384_KEY),
+], ids=["rsa-raw", "rsa-der", "rsa-e3-der", "ecdsa-raw", "ecdsa-p384-raw"])
 def test_cli_classical_anchor_authorizes_every_key_shape(fixture, digest_of, key_path):
     """Every classical key the format can carry has an anchor: raw and PKCS#1
-    DER RSA-3072, and a raw P-256 point."""
+    DER RSA-3072, and a raw P-256 or P-384 point."""
     _assert_passed(_run_cli(["--manifest", _pack_fixture(fixture),
                              "--root-key-digest", digest_of(key_path)]))
 
 
-def test_cli_classical_anchor_refuses_another_ecdsa_key():
+@pytest.mark.parametrize("fixture,curve_name", [
+    ("secure_ecdsa", "SECP256R1"),
+    ("secure_ecdsa_p384", "SECP384R1"),
+])
+def test_cli_classical_anchor_refuses_another_ecdsa_key(fixture, curve_name):
     from cryptography.hazmat.primitives.asymmetric import ec
 
-    other = _ec_raw_point_digest(ec.generate_private_key(ec.SECP256R1()).public_key())
-    _assert_refused(_run_cli(["--manifest", _pack_fixture("secure_ecdsa"),
+    curve = getattr(ec, curve_name)
+    other = _ec_raw_point_digest(ec.generate_private_key(curve()).public_key())
+    _assert_refused(_run_cli(["--manifest", _pack_fixture(fixture),
                               "--root-key-digest", other]), "ROOT_KEY_UNAUTHORIZED")
+
+
+@pytest.mark.parametrize("fixture,anchor_key", [
+    ("secure_ecdsa", EC_P384_KEY),
+    ("secure_ecdsa_p384", EC_P256_KEY),
+])
+def test_cli_an_ecdsa_anchor_refuses_a_key_on_the_other_curve(fixture, anchor_key):
+    _assert_refused(_run_cli(["--manifest", _pack_fixture(fixture),
+                              "--root-key-digest", _ec_raw_key_digest(anchor_key)]),
+                    "ROOT_KEY_UNAUTHORIZED")
 
 
 @pytest.mark.parametrize("fixture,digest_of", [
@@ -2523,7 +2600,8 @@ def test_cli_an_anchor_binds_the_key_encoding(fixture, digest_of):
 @pytest.mark.parametrize("fixture,digest_of,key_path", [
     ("secure_rsa_der", _rsa_der_key_digest, RSA_F4_KEY),
     ("secure_ecdsa", _ec_raw_key_digest, EC_P256_KEY),
-], ids=["rsa-der", "ecdsa-raw"])
+    ("secure_ecdsa_p384", _ec_raw_key_digest, EC_P384_KEY),
+], ids=["rsa-der", "ecdsa-raw", "ecdsa-p384-raw"])
 def test_cli_classical_anchor_covers_the_whole_key(tmp_path, fixture, digest_of, key_path):
     """The last declared byte of the key — the end of the DER exponent, the end
     of the point's Y coordinate — is under the digest too."""
@@ -2571,15 +2649,17 @@ def test_cli_non_secure_bundle_with_populated_signing_fields_validates(
 # ML-DSA-87: the PQC signature class end to end
 #
 # The fixtures sign with the committed ML-DSA-87 development key: PQC-only
-# (pqc_secure_mldsa), hybrid with RSA-3072 and with ECDSA P-256, and PQC-only
-# with an encrypted payload. The harness verifies pure FIPS 204 ML-DSA-87 over
-# the raw signed region with the empty context. Tampering with a signed byte
-# re-seals manifest_hash, so the bundle reaches the check under test.
+# (pqc_secure_mldsa, and pqc_secure_mldsa_sha384 with SHA2-384 hashes), hybrid
+# with RSA-3072, with ECDSA P-256 and with ECDSA P-384, and PQC-only with an
+# encrypted payload. The harness verifies pure FIPS 204 ML-DSA-87 over the raw
+# signed region with the empty context. Tampering with a signed byte re-seals
+# manifest_hash, so the bundle reaches the check under test.
 # ---------------------------------------------------------------------------
 
 ML_DSA_87_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "mldsa87_private_key.pem")
-MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa"]
-HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa"]
+MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
+                  "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
+HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
 
 _SIGNATURE_PQC_SPAN = slice(oca_constants.OFF_SIGNATURE_PQC,
                             oca_constants.OFF_SIGNATURE_PQC
@@ -2788,6 +2868,11 @@ _FIXTURE_ANCHORS = [
     ("pqc_secure_mldsa", "--root-key-digest-pqc", "signing_key_file_pqc", _mldsa_key_digest),
     ("pqc_hybrid_ecdsa", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
     ("pqc_hybrid_ecdsa", "--root-key-digest-pqc", "signing_key_file_pqc", _mldsa_key_digest),
+    ("secure_ecdsa_p384", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
+    ("secure_ecdsa_p384_der", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
+    ("pqc_hybrid_ecdsa_p384", "--root-key-digest", "signing_key_file", _ec_raw_key_digest),
+    ("pqc_hybrid_ecdsa_p384", "--root-key-digest-pqc", "signing_key_file_pqc",
+     _mldsa_key_digest),
 ]
 
 
@@ -3053,12 +3138,78 @@ def _with_public_key_size_classic(fixture: str, delta: int) -> bytearray:
     return data
 
 
-@pytest.mark.parametrize("fixture", ["secure_rsa_der", "secure_ecdsa", "pqc_hybrid_rsa"])
+@pytest.mark.parametrize("fixture", ["secure_rsa_der", "secure_ecdsa", "pqc_hybrid_rsa",
+                                     "secure_ecdsa_p384", "secure_ecdsa_p384_der"])
 def test_cli_a_resigned_classical_bundle_still_verifies(tmp_path, fixture):
     """The control for every re-signed refusal below: re-signing alone changes
     nothing a verifier objects to."""
     _assert_passed(_run_bundle(tmp_path, _with_public_key_size_classic(fixture, 0),
                                f"{fixture}_resigned"))
+
+
+# (fixture, signing key, coordinate width, the type's digest, the other ECDSA
+# type's digest)
+_RAW_ECDSA_FIXTURES = [
+    ("secure_ecdsa", EC_P256_KEY, 32, "SHA256", "SHA384"),
+    ("secure_ecdsa_p384", EC_P384_KEY, 48, "SHA384", "SHA256"),
+]
+_RAW_ECDSA_IDS = ["p256", "p384"]
+
+
+def _with_ecdsa_signature_under(fixture: str, key_path: str, width: int,
+                                digest_name: str) -> bytearray:
+    """`fixture` with its raw signature replaced by one its own key makes over
+    the same signed region, hashed with the digest named."""
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+    data = _fixture_bytes(fixture)
+    with open(key_path, "rb") as f:
+        key = serialization.load_pem_private_key(f.read(), password=None)
+    region = bytes(data[:oca_constants.OCA_CLASSIC_SIGNED_REGION_END])
+    r, s = decode_dss_signature(key.sign(region, ec.ECDSA(getattr(hashes, digest_name)())))
+    start = oca_constants.OFF_SIGNATURE_CLASSIC
+    data[start:start + 2 * width] = r.to_bytes(width, "big") + s.to_bytes(width, "big")
+    return data
+
+
+@pytest.mark.parametrize("fixture,key_path,width,digest,other_digest", _RAW_ECDSA_FIXTURES,
+                         ids=_RAW_ECDSA_IDS)
+def test_cli_verifies_an_ecdsa_signature_under_its_own_digest_only(
+        tmp_path, fixture, key_path, width, digest, other_digest):
+    """A signature the right key makes over the right bytes is refused when it
+    was hashed with the other ECDSA type's digest. The same replacement hashed
+    with the type's own digest passes, so the digest is what is refused."""
+    flags = _read_flags(fixture)
+    own = _with_ecdsa_signature_under(fixture, key_path, width, digest)
+    _assert_passed(_run_bundle(tmp_path, own, f"{fixture}_{digest}", flags=flags))
+    other = _with_ecdsa_signature_under(fixture, key_path, width, other_digest)
+    _assert_refused(_run_bundle(tmp_path, other, f"{fixture}_{other_digest}", flags=flags),
+                    "SIGNATURE")
+
+
+@pytest.mark.parametrize("fixture", ["secure_ecdsa", "secure_ecdsa_p384",
+                                     "secure_ecdsa_p384_der"])
+def test_cli_ecdsa_rejects_a_flipped_signed_byte(tmp_path, fixture):
+    """manifest_hash is re-sealed, so the signature is what refuses the change."""
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    _reseal_manifest_hash(data)
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_signed",
+                                flags=_read_flags(fixture)), "SIGNATURE")
+
+
+@pytest.mark.parametrize("fixture,width", [("secure_ecdsa", 32), ("secure_ecdsa_p384", 48)],
+                         ids=_RAW_ECDSA_IDS)
+@pytest.mark.parametrize("which", ["first", "last"])
+def test_cli_ecdsa_rejects_a_flipped_signature_byte(tmp_path, fixture, width, which):
+    """The first byte of r and the last byte of s both count."""
+    data = _fixture_bytes(fixture)
+    index = 0 if which == "first" else 2 * width - 1
+    data[oca_constants.OFF_SIGNATURE_CLASSIC + index] ^= 0x01
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_sig_{which}",
+                                flags=_read_flags(fixture)), "SIGNATURE")
 
 
 @pytest.mark.parametrize("fixture", ["secure_rsa_der", "secure_rsa_e3_der"])
@@ -3089,8 +3240,10 @@ def test_cli_refuses_a_der_key_longer_than_its_declared_size(tmp_path, fixture):
      "ALGORITHM_RESERVED"),
     ("secure_ecdsa", oca_constants.OFF_PUBLIC_KEY_ENCODING_CLASSIC,
      oca_constants.OcaClassicPublicKeyEncoding.ASN1_DER.value, "CRYPTO_FIELD_SIZE"),
+    ("secure_ecdsa_p384", oca_constants.OFF_PUBLIC_KEY_ENCODING_CLASSIC,
+     oca_constants.OcaClassicPublicKeyEncoding.ASN1_DER.value, "CRYPTO_FIELD_SIZE"),
 ], ids=["rsa-key-unset", "rsa-key-integrator", "ecdsa-signature-reserved",
-        "ecdsa-key-der"])
+        "ecdsa-key-der", "ecdsa-p384-key-der"])
 def test_cli_refuses_a_classical_encoding_its_primitive_does_not_define(
         tmp_path, fixture, offset, value, refused_with):
     """An encoding outside the ones the primitive defines is refused by the
@@ -3113,6 +3266,8 @@ _SIGNATURE_FIELDS = [
      oca_constants.SIGNATURE_CLASSIC_SIZE),
     ("secure_ecdsa", oca_constants.OFF_SIGNATURE_CLASSIC, 64,
      oca_constants.SIGNATURE_CLASSIC_SIZE),
+    ("secure_ecdsa_p384", oca_constants.OFF_SIGNATURE_CLASSIC, 96,
+     oca_constants.SIGNATURE_CLASSIC_SIZE),
     ("pqc_hybrid_rsa", oca_constants.OFF_PQC_SIGNATURE_CLASSIC, 384,
      oca_constants.SIGNATURE_CLASSIC_SIZE),
     ("pqc_secure_mldsa", oca_constants.OFF_SIGNATURE_PQC,
@@ -3124,6 +3279,8 @@ _PUBLIC_KEY_FIELDS = [
     ("secure_rsa_der", oca_constants.OFF_PUBLIC_KEY_CLASSIC, 398,
      oca_constants.PUBLIC_KEY_CLASSIC_SIZE),
     ("secure_ecdsa", oca_constants.OFF_PUBLIC_KEY_CLASSIC, 65,
+     oca_constants.PUBLIC_KEY_CLASSIC_SIZE),
+    ("secure_ecdsa_p384", oca_constants.OFF_PUBLIC_KEY_CLASSIC, 97,
      oca_constants.PUBLIC_KEY_CLASSIC_SIZE),
     ("pqc_secure_mldsa", oca_constants.OFF_PUBLIC_KEY_PQC,
      oca_constants.ML_DSA_87_PUBLIC_KEY_BYTES, oca_constants.LEN_PUBLIC_KEY_PQC),
@@ -3196,30 +3353,30 @@ def test_cli_refuses_a_der_ecdsa_signature_with_bytes_past_its_maximum(tmp_path)
 #
 # manifest_hash_type and payload_hash_type name the digests, and an encrypted
 # payload names its cipher, key derivation and input-key source. The default
-# build enables SHA2-256 and derives from the pre-shared secret through
-# SP 800-108r1 with HMAC-SHA-256; anything else is refused by name rather than
-# hashed or decrypted as if it were.
+# build enables SHA2-256 and SHA2-384, and derives from the pre-shared secret
+# through SP 800-108r1 with HMAC-SHA-256; anything else is refused by name
+# rather than hashed or decrypted as if it were.
 # ---------------------------------------------------------------------------
 
-_SHA2_384 = 0x02
+_SHA2_512 = 0x03
 _SHAKE256_512 = 0x08
 
 
 def test_cli_refuses_digests_it_does_not_compute_even_when_resealed_as_sha256(tmp_path):
-    """A manifest declaring SHA2-384 and SHAKE256-512, with manifest_hash
+    """A manifest declaring SHA2-512 and SHAKE256-512, with manifest_hash
     recomputed as SHA-256: a Consumer that honours the declared types rejects
     it, so this one must too."""
     data = _fixture_bytes("basic")
-    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = _SHA2_384
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = _SHA2_512
     data[oca_constants.OFF_PAYLOAD_HASH_TYPE] = _SHAKE256_512
     _reseal_manifest_hash(data)
-    _assert_refused(_run_bundle(tmp_path, data, "declared_sha384", flags=()),
+    _assert_refused(_run_bundle(tmp_path, data, "declared_sha512", flags=()),
                     "ALGORITHM_NOT_ENABLED")
 
 
 @pytest.mark.parametrize("fixture,offset,value,code", [
-    ("basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_384, "ALGORITHM_NOT_ENABLED"),
-    ("pqc_basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_384, "ALGORITHM_NOT_ENABLED"),
+    ("basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_512, "ALGORITHM_NOT_ENABLED"),
+    ("pqc_basic", oca_constants.OFF_MANIFEST_HASH_TYPE, _SHA2_512, "ALGORITHM_NOT_ENABLED"),
     ("basic", oca_constants.OFF_PAYLOAD_HASH_TYPE, _SHAKE256_512, "ALGORITHM_NOT_ENABLED"),
     ("pqc_basic", oca_constants.OFF_PAYLOAD_HASH_TYPE, 0x00, "ALGORITHM_RESERVED"),
     ("basic", oca_constants.OFF_MANIFEST_HASH_TYPE, 0x09, "ALGORITHM_RESERVED"),
@@ -3232,6 +3389,220 @@ def test_cli_refuses_an_unsupported_hash_type(tmp_path, fixture, offset, value, 
     result = _run_bundle(tmp_path, data, f"{fixture}_hash_type_{offset}", flags=())
     _assert_refused(result, code)
     assert not result.stderr.rstrip().endswith(b": ok"), result.stderr
+
+
+# (fixture, digest size): an unsigned bundle of each hash the default build
+# computes.
+_HASH_FIXTURES = [("basic", 32), ("basic_sha384", 48)]
+_HASH_FIXTURE_IDS = ["sha2-256", "sha2-384"]
+
+# (field, offset in the body, the code a wrong digest there draws)
+_BODY_HASH_FIELDS = [
+    ("manifest_hash", oca_constants.OFF_MANIFEST_HASH, "MANIFEST_HASH"),
+    ("payload_hash", oca_constants.OFF_PAYLOAD_HASH, "PAYLOAD_HASH"),
+    ("payload_hash_chain", oca_constants.OFF_PAYLOAD_HASH_CHAIN, "PAYLOAD_HASH_CHAIN"),
+]
+
+
+@pytest.mark.parametrize("fixture,digest_size", _HASH_FIXTURES, ids=_HASH_FIXTURE_IDS)
+def test_cli_the_packed_hashes_are_of_the_type_the_manifest_names(fixture, digest_size):
+    """Each hash field holds a digest of the named type's size and zero after
+    it, so a pass is a pass over that many bytes."""
+    data = _fixture_bytes(fixture)
+    assert data[oca_constants.OFF_MANIFEST_HASH_TYPE] == data[oca_constants.OFF_PAYLOAD_HASH_TYPE]
+    digest_of = _HASHLIB[data[oca_constants.OFF_MANIFEST_HASH_TYPE]]
+    assert digest_of().digest_size == digest_size
+    for _name, offset, _code in _BODY_HASH_FIELDS:
+        field = bytes(data[offset:offset + oca_constants.HASH_FIELD_SIZE])
+        assert any(field[digest_size - 16:digest_size])
+        assert field[digest_size:] == bytes(oca_constants.HASH_FIELD_SIZE - digest_size)
+    signed_region = bytes(data[:oca_constants.OCA_CLASSIC_SIGNED_REGION_END])
+    assert bytes(data[oca_constants.OFF_MANIFEST_HASH:
+                      oca_constants.OFF_MANIFEST_HASH + digest_size]) \
+        == digest_of(signed_region).digest()
+
+
+@pytest.mark.parametrize("field,offset,code", _BODY_HASH_FIELDS,
+                         ids=[name for name, _offset, _code in _BODY_HASH_FIELDS])
+@pytest.mark.parametrize("fixture,digest_size", _HASH_FIXTURES, ids=_HASH_FIXTURE_IDS)
+def test_cli_compares_every_byte_of_each_digest(tmp_path, fixture, digest_size,
+                                                field, offset, code):
+    """The first and the last byte of each digest are compared, and so is the
+    byte after it, which must be zero. For SHA2-384 the last byte is one a
+    comparison sized for SHA2-256 would not reach."""
+    for position in (0, digest_size - 1, digest_size):
+        data = _fixture_bytes(fixture)
+        data[offset + position] ^= 0x01
+        if field != "manifest_hash":
+            _reseal_manifest_hash(data)
+        _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_{field}_{position}", flags=()),
+                        code)
+
+
+def test_cli_accepts_a_manifest_hash_of_another_type_than_the_payloads(tmp_path):
+    """The library holds a manifest to no rule between its two hash types, so
+    a SHA2-256 manifest hash over a SHA2-384 payload validates. The packer
+    writes one hash for both; tests/test_oca_hash_types.py holds it to that."""
+    data = _fixture_bytes("basic_sha384")
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = 0x01
+    _reseal_manifest_hash(data)
+    assert data[oca_constants.OFF_PAYLOAD_HASH_TYPE] == 0x02
+    assert bytes(data[oca_constants.OFF_MANIFEST_HASH + 32:
+                      oca_constants.OFF_MANIFEST_HASH + 64]) == bytes(32)
+    _assert_passed(_run_bundle(tmp_path, data, "sha256_over_sha384", flags=()))
+
+
+def test_cli_refuses_a_sha2_384_digest_declared_as_sha2_256(tmp_path):
+    """A manifest that names SHA2-256 over a SHA2-384 digest is refused: the
+    sixteen bytes past a SHA2-256 digest must be zero."""
+    data = _fixture_bytes("basic_sha384")
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = 0x01
+    _assert_refused(_run_bundle(tmp_path, data, "sha384_as_sha256", flags=()),
+                    "MANIFEST_HASH")
+
+
+# An OCA-PQC manifest signed with ML-DSA-87 alone has no classical signature
+# to set its hash, so its config states SHA2-384.
+_MLDSA_SHA2_384 = "pqc_secure_mldsa_sha384"
+
+
+def test_cli_the_mldsa_only_sha2_384_fixture_is_hashed_as_it_states():
+    data = _fixture_bytes(_MLDSA_SHA2_384)
+    assert data[oca_constants.OFF_SECURE_BOOT_CONTROL] == _PQC_ONLY_ENFORCED
+    assert data[oca_constants.OFF_MANIFEST_HASH_TYPE] == 0x02
+    assert data[oca_constants.OFF_PAYLOAD_HASH_TYPE] == 0x02
+    signed_region = bytes(data[:oca_constants.PQC_SIGNED_REGION_END])
+    assert bytes(data[oca_constants.OFF_PQC_MANIFEST_HASH:
+                      oca_constants.OFF_PQC_MANIFEST_HASH + oca_constants.HASH_FIELD_SIZE]) \
+        == _hash_field(hashlib.sha384(signed_region).digest())
+
+
+@pytest.mark.parametrize("position", [0, 47, 48])
+def test_cli_compares_every_byte_of_an_mldsa_only_bundles_sha2_384_manifest_hash(
+        tmp_path, position):
+    """The first and last byte of the digest, and the byte after it, which
+    must be zero. The signature is intact, so the refusal is the hash's."""
+    data = _fixture_bytes(_MLDSA_SHA2_384)
+    data[oca_constants.OFF_PQC_MANIFEST_HASH + position] ^= 0x01
+    _assert_refused(_run_bundle(tmp_path, data, f"mldsa_sha384_hash_{position}",
+                                flags=_read_flags(_MLDSA_SHA2_384)),
+                    "MANIFEST_HASH")
+
+
+def test_cli_an_mldsa_only_bundle_relabelled_to_the_other_hash_is_refused(tmp_path):
+    """manifest_hash_type is inside the signed region. Relabelled to SHA2-256
+    with manifest_hash recomputed to match, the bundle passes the hash check
+    and is refused by the signature."""
+    data = _fixture_bytes(_MLDSA_SHA2_384)
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = 0x01
+    _reseal_manifest_hash(data)
+    _assert_refused(_run_bundle(tmp_path, data, "mldsa_sha384_relabelled",
+                                flags=_read_flags(_MLDSA_SHA2_384)),
+                    "SIGNATURE")
+
+
+# ---------------------------------------------------------------------------
+# The digest handed to the verifier
+#
+# The library hands a classical verifier the digest its hash callback computed
+# for manifest_hash, when that hash is the one the signature is over. The
+# reference backend verifies against it and does not hash the signed region
+# again. --verify-from-digest-only makes the backend refuse a classical
+# signature that comes with no digest, as a consumer with no second hash would,
+# so a pass under it is a pass from the handed digest.
+# ---------------------------------------------------------------------------
+
+_DIGEST_ONLY = "--verify-from-digest-only"
+
+# Every signed fixture: the packer writes one hash for a bundle, so each is
+# verified from the digest the library hands over.
+_SIGNED_FIXTURES = [
+    "secure_rsa", "secure_rsa_der", "secure_rsa_e3", "secure_rsa_e3_der", "secure_ecdsa",
+    "secure_ecdsa_p384", "secure_ecdsa_p384_der",
+    "encrypted_aes", "encrypted_aes_ecdsa_p384", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
+    "pqc_secure_rsa", "pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
+    "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+]
+
+# (fixture, the other hash): a classically signed bundle relabelled to the hash
+# its signature is not over, which the packer refuses to write.
+_MIXED_HASH_BUNDLES = [
+    pytest.param("secure_ecdsa_p384", 0x01, id="p384-over-sha2-256-manifest-hash"),
+    pytest.param("secure_rsa", 0x02, id="rsa-over-sha2-384-manifest-hash"),
+    pytest.param("secure_ecdsa", 0x02, id="p256-over-sha2-384-manifest-hash"),
+]
+
+
+def _with_manifest_hash_type(fixture: str, hash_type: int) -> bytearray:
+    """`fixture` with manifest_hash_type changed and manifest_hash recomputed
+    under it, re-signed so the edit survives the signature check. The signature
+    stays over the digest its own type names."""
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = hash_type
+    _resign_classic(data, fixture)
+    return data
+
+
+def test_every_signed_fixture_is_listed_for_the_digest_tests():
+    """A fixture that asserts secure boot verifies from the handed digest, so a
+    new one joins the list above."""
+    signed = sorted(
+        name[:-len(".yaml")] for name in os.listdir(FIXTURE_DIR)
+        if name.endswith(".yaml")
+        and load_config(os.path.join(FIXTURE_DIR, name)).get("secure_boot"))
+    assert signed == sorted(_SIGNED_FIXTURES)
+
+
+@pytest.mark.parametrize("fixture", _SIGNED_FIXTURES)
+def test_cli_verifies_every_packed_bundle_from_the_handed_digest(fixture):
+    result = _run_cli(["--manifest", _pack_fixture(fixture), *_read_flags(fixture),
+                       _DIGEST_ONLY])
+    _assert_passed(result)
+
+
+@pytest.mark.parametrize("fixture,hash_type", _MIXED_HASH_BUNDLES)
+def test_cli_hashes_the_region_itself_when_the_manifest_hash_is_of_another_type(
+        tmp_path, fixture, hash_type):
+    """The library holds a manifest to no rule between its hash and its
+    signature. It hands over no digest for one where they differ, and the
+    backend hashes the signed region with the signature's own hash. A backend
+    that verifies only from a handed digest refuses the same bundle."""
+    data = _with_manifest_hash_type(fixture, hash_type)
+    flags = _read_flags(fixture)
+    _assert_passed(_run_bundle(tmp_path, data, f"{fixture}_mixed", flags=flags))
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_mixed_digest_only",
+                                flags=[*flags, _DIGEST_ONLY]),
+                    "SIGNATURE_DIGEST_REQUIRED")
+
+
+@pytest.mark.parametrize("fixture", ["secure_rsa", "secure_ecdsa", "secure_ecdsa_p384"])
+def test_cli_a_handed_digest_does_not_verify_a_changed_signed_region(tmp_path, fixture):
+    """The digest handed over is the one computed over the bytes in front of
+    the library. A signed byte changed, with manifest_hash recomputed to match,
+    passes the hash check and is refused by the signature, on either path."""
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    _reseal_manifest_hash(data)
+    flags = _read_flags(fixture)
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_changed", flags=flags),
+                    "SIGNATURE")
+    _assert_refused(_run_bundle(tmp_path, data, f"{fixture}_changed_digest_only",
+                                flags=[*flags, _DIGEST_ONLY]),
+                    "SIGNATURE")
+
+
+def test_cli_digest_only_does_not_apply_to_a_pqc_signature(tmp_path):
+    """ML-DSA-87 signs the region itself. It is handed no digest and needs
+    none, so the option leaves it alone."""
+    fixture = "pqc_secure_mldsa"
+    result = _run_cli(["--manifest", _pack_fixture(fixture), *_read_flags(fixture),
+                       _DIGEST_ONLY])
+    _assert_passed(result)
+    data = _fixture_bytes(fixture)
+    data[oca_constants.OFF_SIGNATURE_PQC] ^= 0x01
+    _assert_refused(_run_bundle(tmp_path, data, "mldsa_digest_only",
+                                flags=[*_read_flags(fixture), _DIGEST_ONLY]),
+                    "SIGNATURE")
 
 
 def _encrypted_with(field: str, value: int) -> bytearray:
@@ -3317,8 +3688,7 @@ def test_an_openssl_below_the_minimum_is_a_reason_naming_both_versions(monkeypat
     """On a host whose OpenSSL is too old the suite skips — or, with
     TT_BOOT_MANIFEST_REQUIRE_VALIDATOR set, fails — saying what it needs and
     what it found."""
-    monkeypatch.setattr(sys.modules[__name__], "_openssl_min_version",
-                        _unreachable_openssl_minimum)
+    monkeypatch.setattr(openssl_requirement, "minimum_version", _unreachable_openssl_minimum)
     reason = _validator_unavailable_reason()
     assert reason is not None
     assert "99.0.0" in reason and "pkg-config reports" in reason
@@ -3336,6 +3706,7 @@ def test_an_openssl_below_the_minimum_is_a_reason_naming_both_versions(monkeypat
 _ML_DSA_87_DISABLED = hex(1 << 26)
 _RSA_3072_DISABLED = hex(1 << 0)
 _P256_DISABLED = hex(1 << 2)
+_P384_DISABLED = hex(1 << 3)
 _PQC_GROUP_DISABLED = hex(0xAC << 32)
 _CLASSICAL_GROUP_DISABLED = hex(0xCA << 8)
 _ROOT_DEMANDS_CLASSICAL = "0x1"
@@ -3357,6 +3728,10 @@ def _run_with_posture(fixture: str, *, revoke: str = "0x0", cohort: str = "0x0",
     ("secure_ecdsa", _RSA_3072_DISABLED, False),
     ("secure_ecdsa", _P256_DISABLED, True),
     ("pqc_hybrid_ecdsa", _P256_DISABLED, True),
+    ("secure_ecdsa", _P384_DISABLED, False),
+    ("secure_ecdsa_p384", _P384_DISABLED, True),
+    ("secure_ecdsa_p384", _P256_DISABLED, False),
+    ("pqc_hybrid_ecdsa_p384", _P384_DISABLED, True),
     ("pqc_secure_mldsa", _PQC_GROUP_DISABLED, True),
     ("pqc_secure_rsa", _PQC_GROUP_DISABLED, False),
     ("pqc_secure_rsa", _CLASSICAL_GROUP_DISABLED, True),

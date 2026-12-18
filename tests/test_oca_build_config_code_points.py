@@ -131,18 +131,17 @@ int main(void)
 """
 
 
-def resolve_every_code_point(tmp_path, header_text, lib_dir=LIB_DIR):
-    """Run the code-point probe against a library built with header_text.
-
-    Returns ({(field, value): verdict}, {(field, value): revoke bit}).
-    """
+def run_probe(tmp_path, header_text, probe_text, lib_dir=LIB_DIR):
+    """Build a probe against a library compiled with header_text, run it and
+    return the lines it prints. The probe includes signature_posture.c, so
+    that file is not also linked."""
     require_tools(C_COMPILER[0])
     gen = tmp_path / "gen"
     gen.mkdir(exist_ok=True)
     (gen / "oca_config.h").write_text(header_text)
-    probe = tmp_path / "code_points.c"
-    probe.write_text(CODE_POINT_PROBE)
-    binary = tmp_path / "code_points"
+    probe = tmp_path / "probe.c"
+    probe.write_text(probe_text)
+    binary = tmp_path / "probe"
     sources = [os.path.join(lib_dir, name) for name in sorted(os.listdir(lib_dir))
                if name.endswith(".c") and name != "signature_posture.c"]
     built = subprocess.run(
@@ -153,8 +152,16 @@ def resolve_every_code_point(tmp_path, header_text, lib_dir=LIB_DIR):
         capture_output=True, text=True)
     assert built.returncode == 0, built.stderr
     printed = subprocess.run([str(binary)], capture_output=True, text=True, check=True)
+    return printed.stdout.splitlines()
+
+
+def resolve_every_code_point(tmp_path, header_text, lib_dir=LIB_DIR):
+    """Run the code-point probe against a library built with header_text.
+
+    Returns ({(field, value): verdict}, {(field, value): revoke bit}).
+    """
     verdicts, revoke_bits = {}, {}
-    for line in printed.stdout.splitlines():
+    for line in run_probe(tmp_path, header_text, CODE_POINT_PROBE, lib_dir):
         words = line.split()
         if words[0] == "revoke":
             revoke_bits[(words[1], int(words[2]))] = int(words[3])
@@ -264,11 +271,11 @@ def test_a_code_point_the_library_resolves_differently_is_reported(
 # Each table's end row, with the rows before it so the text is unique, and the
 # same row given a type the format defines.
 END_ROW_TYPES = [
-    pytest.param("ECDSA_SIGNATURE_DER, 72u },\n#endif\n    { 0x00u,", "0x06u",
+    pytest.param("ECDSA_SIGNATURE_DER, 104u },\n#endif\n    { 0x00u,", "0x07u",
                  id="classical-signatures"),
     pytest.param("OCA_DER_UNDEFINED, 0u },\n#endif\n    { 0x00u,", "0x31u",
                  id="pqc-signatures"),
-    pytest.param("HASH_DIGEST_SIZE(32u) },\n#endif\n    { 0x00u,", "0x02u",
+    pytest.param("HASH_DIGEST_SIZE(48u) },\n#endif\n    { 0x00u,", "0x03u",
                  id="hashes"),
     pytest.param("{ 0x02u, OCA_AES_BLOCK_SIZE },\n#endif\n    { 0x00u,", "0x03u",
                  id="ciphers"),
@@ -292,3 +299,77 @@ def test_a_lookup_never_reads_a_tables_end_row(tmp_path, end_row, planted_type):
     verdicts, revoke_bits = resolve_every_code_point(tmp_path, default_header(),
                                                      lib_dir=lib)
     assert code_point_disagreements(verdicts, revoke_bits, values) == []
+
+
+# Prints, for every signature type the build enables, the hash its row says the
+# algorithm signs a digest of, and that digest's size. signature_posture.c is
+# included only because run_probe() leaves it out of the link.
+SIGNED_DIGEST_PROBE = r"""
+#include <stdio.h>
+
+#include "algorithms.h"
+#include "signature_posture.c"
+
+static void print_rows(const char *field, oca_key_algorithm_t family)
+{
+    for (unsigned v = 0u; v < 0x100u; ++v) {
+        oca_result_t status;
+        const oca_signature_algorithm_t *row =
+            oca_signature_algorithm(family, (oca_primitive_type_t)v, &status);
+        if (row != 0) {
+            printf("%s %u %u %u\n", field, v, (unsigned)row->digest_type,
+                   (unsigned)oca_signature_digest_size(row));
+        }
+    }
+}
+
+int main(void)
+{
+    print_rows("signature_classic", OCA_KEY_ALGO_CLASSIC);
+    print_rows("signature_pqc", OCA_KEY_ALGO_PQC);
+    return 0;
+}
+"""
+
+
+def signed_digests(tmp_path, header_text, lib_dir=LIB_DIR):
+    """{(field, signature type): (hash type, digest size)} for every signature
+    row of a library built with header_text."""
+    rows = {}
+    for line in run_probe(tmp_path, header_text, SIGNED_DIGEST_PROBE, lib_dir):
+        field, signature_type, hash_type, digest_size = line.split()
+        rows[(field, int(signature_type))] = (int(hash_type), int(digest_size))
+    return rows
+
+
+def packer_signed_digests():
+    """The same table, from the packer: the hash each classical type signs a
+    digest of and that digest's size, and none for a PQC type, which signs the
+    message itself."""
+    rows = {("signature_classic", signature_type):
+            (hash_type, oca_constants.hash_digest_size(hash_type))
+            for signature_type, hash_type in oca_constants.CLASSIC_SIGNATURE_HASH_TYPES.items()}
+    rows.update({("signature_pqc", signature_type): (0, 0)
+                 for signature_type in oca_constants.PQC_SIGNING_TYPES})
+    return rows
+
+
+def test_each_signature_row_names_the_hash_the_packer_signs_with(tmp_path):
+    """The library hands a verifier the manifest digest when the manifest's
+    hash is the one its row names, so a row that named another hash would hand
+    over a digest the signature is not over, or none."""
+    assert signed_digests(tmp_path, default_header()) == packer_signed_digests()
+
+
+def test_a_signature_row_naming_another_hash_is_reported(tmp_path):
+    """The comparison is only worth having if it notices a difference."""
+    lib = tmp_path / "lib"
+    shutil.copytree(LIB_DIR, lib, ignore=shutil.ignore_patterns("scripts"))
+    path = lib / "algorithms.c"
+    text = path.read_text()
+    row = "{ 0x06u, OCA_HASH_TYPE_SHA2_384, 97u, 96u,"
+    assert text.count(row) == 1
+    path.write_text(text.replace(row, "{ 0x06u, OCA_HASH_TYPE_SHA2_256, 97u, 96u,"))
+    rows = signed_digests(tmp_path, default_header(), lib_dir=lib)
+    assert rows[("signature_classic", 0x06)] == (0x01, 32)
+    assert rows != packer_signed_digests()

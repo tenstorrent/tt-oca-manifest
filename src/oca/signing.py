@@ -4,9 +4,9 @@
 
 Wraps the existing `manifest_signing.SigningKey` factory so OCA producers
 reuse the shared signing authorities, once per signature class the manifest
-enforces. Translates between OCA's on-disk signature-type values — 0x01 / 0x05
-for `signature_type_classic`, 0x33 for `signature_type_pqc` — and the internal
-`ManifestSignatureType` enum.
+enforces. Translates between OCA's on-disk signature-type values — 0x01, 0x05
+and 0x06 for `signature_type_classic`, 0x33 for `signature_type_pqc` — and the
+internal `ManifestSignatureType` enum.
 
 For the PQC class the packer signs with ML-DSA-87, in the raw encoding only:
 FIPS 204 defines no bare ASN.1 structure for its key or signature, and both
@@ -53,7 +53,6 @@ ENCODING_RAW = oca_consts.OcaClassicPublicKeyEncoding.RAW_BYTES.value       # 0x
 
 _RSA_3072_MODULUS_BYTES = oca_consts.RSA_3072_MODULUS_BYTES
 _RSA_PUBLIC_EXPONENT_BYTES = oca_consts.RSA_PUBLIC_EXPONENT_BYTES
-_EC_P256_COORD_BYTES = oca_consts.EC_P256_COORD_BYTES
 
 # An encoded value plus the byte count that its `*_size_classic` field carries.
 # The count is returned rather than recomputed by the caller so that exactly one
@@ -225,8 +224,8 @@ def _public_key_raw(pk) -> bytes:
       * RSA-3072: 384-byte big-endian modulus || 4-byte big-endian public
         exponent (388 bytes). A raw RSA key has two components, so the spec
         gives it an explicit layout rather than leaving the exponent implicit.
-      * ECDSA P-256: SEC1 uncompressed point, 0x04 || X || Y with each
-        coordinate big-endian (65 bytes).
+      * ECDSA: SEC1 uncompressed point, 0x04 || X || Y with each coordinate
+        big-endian (65 bytes for P-256, 97 for P-384).
     """
     if isinstance(pk, rsa.RSAPublicKey):
         numbers = pk.public_numbers()
@@ -258,13 +257,14 @@ def declared_signature_size(signature_type: int, encoding: int) -> int:
 
     That is trivially satisfiable for fixed-length encodings, where the length
     follows from the algorithm alone. For a DER ECDSA signature it is not: an
-    RFC 3279 `ECDSA-Sig-Value` is 70-72 bytes for P-256 depending on the
-    leading-zero and high-bit handling of r and s, and deterministic signing
-    (RFC 6979) means re-signing yields the identical signature, so there is no
-    sign-measure-re-sign loop that converges. The spec resolves this by making
-    the field a MAXIMUM for that one case: it carries the algorithm's largest
-    possible DER length, the DER length octets self-describe the actual size
-    within it, and the gap is zero-filled.
+    RFC 3279 `ECDSA-Sig-Value` is 70-72 bytes for P-256, and 102-104 for P-384,
+    depending on the leading-zero and high-bit handling of r and s, and the
+    `local` authority's deterministic signing (RFC 6979) means re-signing yields
+    the identical signature, so there is no sign-measure-re-sign loop that
+    converges. The spec resolves this by making the field a MAXIMUM for that
+    one case: it carries the algorithm's largest possible DER length, the DER
+    length octets self-describe the actual size within it, and the gap is
+    zero-filled.
     """
     if encoding == ENCODING_RAW:
         size = oca_consts.CLASSIC_RAW_SIGNATURE_LENGTHS.get(signature_type)
@@ -354,11 +354,15 @@ def _signature_raw(signing_key, der_or_rsa_bytes: bytes) -> bytes:
     As with public keys, "raw" is the algorithm's own byte order — big-endian.
 
       * RSA-3072: the 384-byte big-endian signature integer, used as produced.
-      * ECDSA P-256: 32-byte r || 32-byte s, each big-endian (64 bytes total).
-        The library outputs DER, so decode and re-emit.
+      * ECDSA: r || s, each big-endian and as wide as one coordinate of the
+        signing type's curve (64 bytes total for P-256, 96 for P-384). The
+        library outputs DER, so decode and re-emit.
+
+    The width comes from the key's signing type, not from the class of the key
+    it holds: every ECDSA curve shares one key class.
     """
-    pk = signing_key.public_key
-    if isinstance(pk, rsa.RSAPublicKey):
+    signing_type = signing_key.signature_type
+    if signing_type == ManifestSignatureType.RSA_3072.value:
         if len(der_or_rsa_bytes) != _RSA_3072_MODULUS_BYTES:
             raise OcaConfigError(
                 f"unexpected RSA signature length {len(der_or_rsa_bytes)}; "
@@ -366,12 +370,13 @@ def _signature_raw(signing_key, der_or_rsa_bytes: bytes) -> bytes:
                 field_name="signature_type",
             )
         return der_or_rsa_bytes
-    if isinstance(pk, ec.EllipticCurvePublicKey):
+    ecdsa = manifest_signing.ecdsa_scheme(signing_type)
+    if ecdsa is not None:
         r, s = ec_utils.decode_dss_signature(der_or_rsa_bytes)
-        return (r.to_bytes(_EC_P256_COORD_BYTES, "big")
-                + s.to_bytes(_EC_P256_COORD_BYTES, "big"))
+        return (r.to_bytes(ecdsa.coordinate_bytes, "big")
+                + s.to_bytes(ecdsa.coordinate_bytes, "big"))
     raise OcaConfigError(
-        f"raw encoding not supported for signature type {type(pk).__name__}",
+        f"raw encoding not supported for signing type {signing_type}",
         field_name="signature_encoding",
     )
 

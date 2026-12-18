@@ -22,17 +22,23 @@ import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import utils as ec_utils
 
+from tt_boot_manifest import manifest_signing
 from tt_boot_manifest.oca import constants as oca_consts
 from tt_boot_manifest.oca.entry import pack_oca_bundle
+from tt_boot_manifest.oca.signing import sign_signed_region
 from tt_boot_manifest.oca.validators import OcaConfigError
 from oca_fixtures import (
     ECC_P256_KEY_PATH,
+    ECC_P384_KEY_PATH,
     RSA_3072_KEY_PATH,
     RSA_EXPONENT_KEYS,
     unsigned_config,
 )
+from oca_fixtures import fake_kms
 from oca_fixtures.manifest_reader import (
+    classic_signature_valid,
     load_public_key,
     public_key_bytes,
     signature_bytes,
@@ -102,6 +108,63 @@ def test_ecc_p256_signature_verifies_independently(tmp_path):
     verify_classic_signature(manifest, signed_region)
 
 
+def test_ecc_p384_signature_verifies_independently(tmp_path):
+    cfg = _secure_config(tmp_path, sig_type_oca=0x06, key_file=ECC_P384_KEY_PATH)
+    bundle = pack_oca_bundle(cfg)
+    manifest, signed_region, signature, sig_type = _parse_bundle(bundle)
+    assert sig_type == 0x06
+
+    public_key = load_public_key(manifest)
+    assert isinstance(public_key.curve, ec.SECP384R1)
+    # Raw ECDSA is a fixed 96 bytes: r || s, each 48 big-endian.
+    assert len(signature) == 96
+    verify_classic_signature(manifest, signed_region)
+
+
+@pytest.mark.parametrize("sig_type_oca,key_file,other_digest,other_curve", [
+    (0x05, ECC_P256_KEY_PATH, hashes.SHA384, ec.SECP256R1),
+    (0x06, ECC_P384_KEY_PATH, hashes.SHA256, ec.SECP384R1),
+])
+def test_an_ecdsa_signature_fails_any_other_message_digest_or_key(
+        tmp_path, sig_type_oca, key_file, other_digest, other_curve):
+    """A tampered signed region, the other ECDSA type's digest, and another key
+    on the same curve all fail, which pins the positive case to the digest the
+    format names for the type."""
+    manifest = bytearray(pack_oca_bundle(
+        _secure_config(tmp_path, sig_type_oca, key_file))[: oca_consts.OCA_CLASSIC_BODY_SIZE])
+    assert classic_signature_valid(bytes(manifest))
+
+    assert not classic_signature_valid(bytes(manifest), ecdsa_digest=other_digest)
+
+    tampered = bytearray(manifest)
+    tampered[oca_consts.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    assert not classic_signature_valid(bytes(tampered))
+
+    other_point = ec.generate_private_key(other_curve()).public_key().public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    start = oca_consts.OFF_PUBLIC_KEY_CLASSIC
+    manifest[start:start + len(other_point)] = other_point
+    assert not classic_signature_valid(bytes(manifest),
+                                       region=bytes(manifest[: oca_consts.OFF_PUBLIC_KEY_CLASSIC]))
+
+
+@pytest.mark.parametrize("sig_type_oca,key_file", [
+    (0x05, ECC_P384_KEY_PATH),
+    (0x06, ECC_P256_KEY_PATH),
+])
+def test_an_ecdsa_type_refuses_a_key_on_another_curve(tmp_path, sig_type_oca, key_file):
+    """The curve is the signature type's, so a key on another curve is the key
+    file's fault and is refused before anything is signed."""
+    with pytest.raises(OcaConfigError) as exc:
+        pack_oca_bundle(_secure_config(tmp_path, sig_type_oca, key_file))
+    assert exc.value.field_name == "signing_key_file"
+
+
+def test_ecc_p384_bundle_is_byte_identical_across_packs(tmp_path):
+    cfg = _secure_config(tmp_path, sig_type_oca=0x06, key_file=ECC_P384_KEY_PATH)
+    assert pack_oca_bundle(dict(cfg)) == pack_oca_bundle(dict(cfg))
+
+
 def test_signed_region_tamper_detection(tmp_path):
     cfg = _secure_config(tmp_path, sig_type_oca=0x01, key_file=RSA_3072_KEY_PATH)
     bundle = pack_oca_bundle(cfg)
@@ -161,15 +224,22 @@ def test_secure_boot_fields_populated_when_enabled(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_public_key_classic_is_a_sec1_point_for_ecdsa(tmp_path):
+@pytest.mark.parametrize("sig_type_oca,key_file,point_len", [
+    (0x05, ECC_P256_KEY_PATH, 65),
+    (0x06, ECC_P384_KEY_PATH, 97),
+])
+def test_public_key_classic_is_a_sec1_point_for_ecdsa(tmp_path, sig_type_oca, key_file,
+                                                      point_len):
     """A raw ECDSA key is a SEC1 uncompressed point, and the bytes past
     public_key_size_classic are zero."""
-    cfg = _secure_config(tmp_path, sig_type_oca=0x05, key_file=ECC_P256_KEY_PATH)
+    cfg = _secure_config(tmp_path, sig_type_oca=sig_type_oca, key_file=key_file)
     bundle = pack_oca_bundle(cfg)
     manifest = bundle[: oca_consts.OCA_CLASSIC_BODY_SIZE]
 
     encoded = public_key_bytes(manifest)     # asserts the zero tail itself
-    assert len(encoded) == 65
+    assert len(encoded) == point_len
+    assert struct.unpack_from(
+        "<H", manifest, oca_consts.OFF_PUBLIC_KEY_SIZE_CLASSIC)[0] == point_len
     assert encoded[0] == 0x04, "SEC1 uncompressed point prefix"
     assert isinstance(load_public_key(manifest), ec.EllipticCurvePublicKey)
 
@@ -261,9 +331,13 @@ def test_signature_verifies_for_both_exponents(
     verify_classic_signature(manifest, signed_region)
 
 
-def test_der_public_key_rejected_for_ecdsa(tmp_path):
+@pytest.mark.parametrize("sig_type_oca,key_file", [
+    (0x05, ECC_P256_KEY_PATH),
+    (0x06, ECC_P384_KEY_PATH),
+])
+def test_der_public_key_rejected_for_ecdsa(tmp_path, sig_type_oca, key_file):
     """ASN.1 DER has no defined structure for a bare EC public key."""
-    cfg = _secure_config(tmp_path, sig_type_oca=0x05, key_file=ECC_P256_KEY_PATH)
+    cfg = _secure_config(tmp_path, sig_type_oca=sig_type_oca, key_file=key_file)
     cfg["public_key_encoding"] = 0x01
     with pytest.raises(OcaConfigError) as exc:
         pack_oca_bundle(cfg)
@@ -295,7 +369,12 @@ def test_classic_encodings_beyond_der_and_raw_are_refused(tmp_path, field, value
     assert exc.value.deferred_feature == deferred
 
 
-def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path):
+@pytest.mark.parametrize("sig_type_oca,key_file,der_max", [
+    (0x05, ECC_P256_KEY_PATH, 72),
+    (0x06, ECC_P384_KEY_PATH, 104),
+])
+def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path, sig_type_oca,
+                                                            key_file, der_max):
     """The one place a size field is a maximum rather than an exact count.
 
     signature_size_classic lies inside the region its own signature covers, so
@@ -303,7 +382,7 @@ def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path):
     The field therefore carries the algorithm maximum, the DER length octets give
     the real length, and the gap between them is zero-filled.
     """
-    cfg = _secure_config(tmp_path, sig_type_oca=0x05, key_file=ECC_P256_KEY_PATH)
+    cfg = _secure_config(tmp_path, sig_type_oca=sig_type_oca, key_file=key_file)
     cfg["signature_encoding"] = 0x01
     bundle = pack_oca_bundle(cfg)
     manifest = bundle[: oca_consts.OCA_CLASSIC_BODY_SIZE]
@@ -311,10 +390,10 @@ def test_der_ecdsa_signature_size_field_carries_the_maximum(tmp_path):
 
     declared = struct.unpack_from(
         "<H", manifest, oca_consts.OFF_SIGNATURE_SIZE_CLASSIC)[0]
-    assert declared == 72, "P-256 maximum DER ECDSA-Sig-Value"
+    assert declared == der_max, "the algorithm's maximum DER ECDSA-Sig-Value"
 
     actual = signature_bytes(manifest)       # asserts the zero gap itself
-    assert 70 <= len(actual) <= 72
+    assert der_max - 2 <= len(actual) <= der_max
     verify_classic_signature(manifest, signed_region)
 
 
@@ -513,7 +592,7 @@ def test_signature_class_revoke_rejects_reserved_bits(tmp_path, value):
 
 @pytest.mark.parametrize(
     "sig_type_oca,key_file",
-    [(0x01, RSA_3072_KEY_PATH), (0x05, ECC_P256_KEY_PATH)],
+    [(0x01, RSA_3072_KEY_PATH), (0x05, ECC_P256_KEY_PATH), (0x06, ECC_P384_KEY_PATH)],
 )
 def test_raw_public_key_encoding_round_trip(tmp_path, sig_type_oca, key_file):
     """A raw public key is the value as its own standard defines it: for RSA a
@@ -546,7 +625,8 @@ def test_raw_public_key_encoding_round_trip(tmp_path, sig_type_oca, key_file):
 
 @pytest.mark.parametrize(
     "sig_type_oca,key_file,expected_len",
-    [(0x01, RSA_3072_KEY_PATH, 384), (0x05, ECC_P256_KEY_PATH, 64)],
+    [(0x01, RSA_3072_KEY_PATH, 384), (0x05, ECC_P256_KEY_PATH, 64),
+     (0x06, ECC_P384_KEY_PATH, 96)],
 )
 def test_raw_signature_encoding_verifies(tmp_path, sig_type_oca, key_file, expected_len):
     """A raw signature is big-endian too: the RSA signature integer as produced,
@@ -562,6 +642,115 @@ def test_raw_signature_encoding_verifies(tmp_path, sig_type_oca, key_file, expec
         "<H", manifest, oca_consts.OFF_SIGNATURE_SIZE_CLASSIC)[0] == expected_len
     assert len(signature_bytes(manifest)) == expected_len
     verify_classic_signature(manifest, signed_region)
+
+
+def test_ecdsa_raw_lengths_follow_the_signing_scheme():
+    """The format's raw ECDSA lengths and the signing layer's coordinate width
+    are stated in two tables. A raw signature is two coordinates and a raw key
+    is a prefix byte and two, so the tables must agree for every ECDSA type."""
+    ecdsa_types = {
+        oca_type: manifest_signing.ecdsa_scheme(signing_type)
+        for oca_type, signing_type in oca_consts.CLASSIC_SIGNING_TYPES.items()
+        if manifest_signing.ecdsa_scheme(signing_type) is not None}
+    assert ecdsa_types, "no ECDSA type is supported, so this test holds nothing"
+    assert set(ecdsa_types) == set(oca_consts.CLASSIC_DER_SIGNATURE_TYPES)
+    for oca_type, scheme in ecdsa_types.items():
+        width = scheme.coordinate_bytes
+        assert oca_consts.CLASSIC_RAW_SIGNATURE_LENGTHS[oca_type] == 2 * width
+        assert oca_consts.CLASSIC_RAW_PUBLIC_KEY_LENGTHS[oca_type] == 1 + 2 * width
+
+
+# ---------------------------------------------------------------------------
+# The aws authority, against a stand-in for KMS that holds the key.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("sig_type_oca,key_file", [
+    (0x05, ECC_P256_KEY_PATH),
+    (0x06, ECC_P384_KEY_PATH),
+])
+def test_an_ecdsa_bundle_signed_through_the_aws_authority_verifies(
+        tmp_path, monkeypatch, sig_type_oca, key_file):
+    """The packer's whole path through `signing_authority: aws`: one sign
+    request, and a manifest whose key and signature verify independently and
+    fail once a signed byte changes."""
+    with open(key_file, "rb") as fh:
+        kms = fake_kms.install(
+            monkeypatch, serialization.load_pem_private_key(fh.read(), password=None))
+    cfg = _secure_config(tmp_path, sig_type_oca, key_file=None)
+    del cfg["signing_key_file"]
+    cfg["signing_authority"] = "aws"
+    cfg["signing_key_id"] = "stand-in-key-id"
+
+    manifest = bytearray(pack_oca_bundle(cfg)[: oca_consts.OCA_CLASSIC_BODY_SIZE])
+
+    assert len(kms.sign_requests) == 1
+    assert manifest[oca_consts.OFF_SIGNATURE_TYPE_CLASSIC] == sig_type_oca
+    assert classic_signature_valid(bytes(manifest))
+    manifest[oca_consts.OFF_MANIFEST_IDENTIFIER] ^= 0x01
+    assert not classic_signature_valid(bytes(manifest))
+
+
+# ---------------------------------------------------------------------------
+# The raw encoding of what a signing authority returns
+#
+# sign_signed_region() takes the signature its key produced and writes it as
+# the manifest carries it. A signature the type cannot have, or a type with no
+# raw form, is refused there. No real key returns either, so a stand-in does.
+# ---------------------------------------------------------------------------
+
+RAW_ENCODING = oca_consts.OcaClassicPublicKeyEncoding.RAW_BYTES.value
+RSA_3072 = manifest_signing.ManifestSignatureType.RSA_3072.value
+ECC_P_384 = manifest_signing.ManifestSignatureType.ECC_P_384.value
+ML_DSA_87 = manifest_signing.ManifestSignatureType.ML_DSA_87.value
+
+
+class ReturnsASignature:
+    """A signing key of one type whose authority returns the bytes given."""
+
+    def __init__(self, signature_type, returned):
+        self.signature_type = signature_type
+        self.returned = returned
+        self.signature = None
+
+    def generate_verified_signature(self, message):
+        self.signature = self.returned
+        return self.returned
+
+
+def test_the_raw_encoding_of_an_rsa_signature_is_the_signature():
+    returned = bytes(range(256)) + bytes(128)
+    field = sign_signed_region(b"region", ReturnsASignature(RSA_3072, returned),
+                               RAW_ENCODING, 384)
+    assert field == returned.ljust(oca_consts.SIGNATURE_CLASSIC_SIZE, b"\x00")
+
+
+def test_the_raw_encoding_of_an_ecdsa_signature_is_r_then_s_at_the_curves_width():
+    returned = ec_utils.encode_dss_signature(0x0102, 0x0304)
+    field = sign_signed_region(b"region", ReturnsASignature(ECC_P_384, returned),
+                               RAW_ENCODING, 96)
+    assert field[:96] == (0x0102).to_bytes(48, "big") + (0x0304).to_bytes(48, "big")
+    assert field[96:] == bytes(oca_consts.SIGNATURE_CLASSIC_SIZE - 96)
+
+
+@pytest.mark.parametrize("length", [1, 383, 385, 512])
+def test_an_rsa_signature_of_another_length_is_refused(length):
+    with pytest.raises(OcaConfigError) as refused:
+        sign_signed_region(b"region", ReturnsASignature(RSA_3072, b"\x5a" * length),
+                           RAW_ENCODING, 384)
+    assert refused.value.field_name == "signature_type"
+    assert f"unexpected RSA signature length {length}; expected 384" in str(refused.value)
+
+
+@pytest.mark.parametrize("signature_type", [ML_DSA_87, 0x7F])
+def test_a_signing_type_with_no_raw_encoding_is_refused(signature_type):
+    """ML-DSA-87 has a signing type and no classical raw form, and 0x7F is no
+    signing type at all."""
+    with pytest.raises(OcaConfigError) as refused:
+        sign_signed_region(b"region", ReturnsASignature(signature_type, b"\x5a" * 64),
+                           RAW_ENCODING, 64)
+    assert refused.value.field_name == "signature_encoding"
+    assert f"raw encoding not supported for signing type {signature_type}" in str(refused.value)
 
 
 # ---------------------------------------------------------------------------

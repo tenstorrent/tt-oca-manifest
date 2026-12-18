@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
+# ECDSA P-384 signed bundle with an AES-256-CBC encrypted payload (oca-classic).
+# Every hash is SHA2-384, the hash the signature is over: manifest_hash,
+# payload_hash over the ciphertext, and the chain and entry hash over the
+# plaintext. The payload secret is supplied to the validator via
+# encrypted_aes_ecdsa_p384.flags.
+manifest_format: oca-classic
+manifest_identifier: "ENC384"
+description: "ECDSA P-384 signed, AES-256-CBC encrypted payload fixture"
+secure_boot: 1
+signature_type: 0x06
+signing_authority: local
+signing_key_name: "test_dev_rom_key_0"
+signing_key_id: "1234567890"
+signing_key_file: "tests/signing_keys/ec_p384_private_key.pem"
+allow_test_signing_key: true   # committed development key — never for a real build
+public_key_select_classic: 0x01
+encrypted_payload: 1
+encryption_type: 0x02
+encryption_key_derivation_function: 0x0001
+encryption_secret: "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+encryption_iv: "101112131415161718191a1b1c1d1e1f"
+encryption_kdf_input: "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6b6c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8d8"
+timestamp: 1764633600
+manifest_content_version: { major: 1, minor: 0, patch: 0 }
+payload_images:
+  - type: "ENC384XXBLSTAGE1"
+    path: "examples/oca_classic_basic/dummy_image.bin"

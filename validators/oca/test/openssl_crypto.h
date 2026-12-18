@@ -12,19 +12,21 @@
 #include "cli_args.h"
 #include "oca_validator.h"
 
-/* The hash callback: the digests this backend implements, by type. */
+/* The hash callback: the digests this backend implements, by type. The harness
+ * also calls it itself, for the SHA2-256 digest of an anchored key. */
 oca_result_t openssl_hash(oca_hash_type_t type,
                           const uint8_t *msg, size_t msg_len,
                           uint8_t *out_digest, size_t digest_len);
 
-/* SHA-256 itself, which the harness also uses to digest anchored keys. */
-oca_result_t openssl_sha256(const uint8_t *msg, size_t msg_len,
-                            uint8_t out_digest[32]);
-
+/* Verifies a classical signature against the digest the library hands over,
+ * when it hands one, and hashes the signed region itself otherwise. */
 oca_result_t openssl_verify_signature(
     const oca_crypto_blob_t *signature,
     const oca_crypto_blob_t *public_key,
-    const uint8_t *signed_region, size_t signed_region_len);
+    const oca_signed_message_t *message);
+
+/* Bind the options the verify callback reads: --verify-from-digest-only. */
+void openssl_verify_bind(const cli_options_t *opt);
 
 /* Bind the provisioned secrets and the in-place preference this callback needs.
  *

@@ -38,7 +38,7 @@ them for keywords — a partial read costs far more time than a full one.
 |---|---|
 | `README.md` | The manifest variants, installation, packing, YAML config field reference, signing authorities, secure boot, test organization |
 | `validators/oca/README.md` | Validator layout, build targets, the build configuration and its settings, the producer/consumer lock-step gates and what to do when you add a field |
-| `validators/oca/INTEGRATION.md` | Building a consumer on the library: vendoring, configuring the build, the callback table, entry points, the staged boot flow, reaching the plaintext payload, walking the TOC, secure-boot device state, enabling PQC secure boot, upgrading to 0.7 |
+| `validators/oca/INTEGRATION.md` | Building a consumer on the library: vendoring, configuring the build, the callback table, the digest handed to the verifier, entry points, the staged boot flow, reaching the plaintext payload, walking the TOC, secure-boot device state, enabling PQC secure boot, upgrading to 0.7 |
 | [OCA boot manifest specification](https://www.openchipletatlas.org/specifications/oca/latest) | The format specification itself — the authority the producer and validator both implement. Owned and published by the Open Chiplet Atlas project, not maintained in this repository |
 | `validators/oca/lib/oca_validator.h` | The sole public C header; the API contract and every result code |
 | `src/oca/constants.py` | OCA offsets, lengths and enums — the **source of truth** the C layout headers mirror |
@@ -281,8 +281,9 @@ touches the packer, the public header, the tables, the generator and the check h
 build-configuration tests hold the table rows, the generator and the packer's signing tables
 together. They also compile the library and resolve every value of every algorithm field,
 holding each to the generator's lists and the format's integrator ranges, every signature and
-public-key encoding to the packer's, and each signature type to a revocation bit, so a code
-point changed in one place fails until every copy agrees. An integrator-defined
+public-key encoding to the packer's, each signature type to a revocation bit, and each
+classical signature's row to the hash the packer signs it over, so a code point changed in one
+place fails until every copy agrees. An integrator-defined
 encoding is refused as not enabled and a reserved one as reserved, as for an algorithm.
 
 The C unit tests must pass under any configuration, not only the default. A test whose fixture
@@ -329,13 +330,20 @@ which has produced wrong test verdicts before.
 
 Vendor `validators/oca/lib/` — and only that directory — into the target firmware project.
 `test/` is host harness and must never reach silicon. `INTEGRATION.md` is the authority on the
-callback table, entry points and the staged flow; two layering rules are worth stating here
+callback table, entry points and the staged flow; these layering rules are worth stating here
 because they are easy to get backwards:
 
 - **A crypto callback is pure crypto.** The decryption stub receives a secret *value* and does
   the cipher operation. It does not resolve selectors and does not police invariants.
 - **The library enforces the common invariants** — AES block alignment, block modes only — so
   every consumer gets them without reimplementing them.
+- **The library hashes the signed region once, through `hash`.** `verify_signature` is handed
+  that digest when the manifest's hash is the one its signature is over, and the region alone
+  otherwise. The digest is the one the callback computed, never the `manifest_hash` field,
+  which lies outside the signed region. The conditions for handing it over are written once,
+  at `oca_check_signature()` in `lib/oca_validator.h`; point there instead of restating them.
+  `INTEGRATION.md`, "The digest the verifier is handed", says what else the library
+  guarantees and what it asks of both callbacks.
 - **The ingesting application resolves index selectors.** `shared_secret_select` (1 to 8; the
   library refuses every other value as reserved) is resolved to a concrete secret by the
   integrator before crypto is invoked.
@@ -348,45 +356,68 @@ implementation, the principle wins and the convenient implementation is the bug.
 
 ### Cryptographic correctness (non-negotiable)
 
-All primitives — RSA-3072 PKCS#1 v1.5, ECDSA P-256 with RFC 6979 deterministic signing,
-ML-DSA-87 (FIPS 204), SHA-256, AES-128-CBC / AES-256-CBC, KBKDF — are invoked exclusively
-through the `cryptography` library or a vetted equivalent such as AWS KMS. No hand-rolled
-crypto, no ad-hoc constant-time routines, no experimental algorithm choices.
+All primitives — RSA-3072 PKCS#1 v1.5, ECDSA P-256 and P-384 (RFC 6979 deterministic signing
+where the `local` authority signs), ML-DSA-87 (FIPS 204), SHA-256, SHA-384, AES-128-CBC /
+AES-256-CBC, KBKDF — are invoked exclusively through the `cryptography` library, the standard
+library's `hashlib` for the SHA-2 digests, or a vetted equivalent such as AWS KMS.
+No hand-rolled crypto, no ad-hoc constant-time routines, no experimental algorithm choices.
 
 Supported signature algorithms are exactly RSA-3072 PKCS#1 v1.5 + SHA-256
-(`signature_type: 0x01`) and ECDSA P-256 + SHA-256 (`signature_type: 0x05`) for the classical
-class, and ML-DSA-87 (`signature_type_pqc: 0x33`) for the PQC class. ML-DSA-87 is pure FIPS 204
-ML-DSA signed over the raw signed region with the empty context. We do not pre-hash and do not
-use HashML-DSA. A signer or verifier that computes the message representative μ itself produces
-or accepts the same signature, so that is an implementation choice, not a different
-construction. ML-DSA-87 signs through the `local` authority only; the classical class signs
-through `local` or `aws`. The specification defines more values; the packer rejects them at
-config-load time. Adding another requires both boot ROM support and a deliberate amendment to
-these rules.
+(`signature_type: 0x01`), ECDSA P-256 + SHA-256 (`signature_type: 0x05`) and ECDSA P-384 +
+SHA-384 (`signature_type: 0x06`) for the classical class, and ML-DSA-87
+(`signature_type_pqc: 0x33`) for the PQC class. An ECDSA signature is over the digest its type
+names. `manifest_hash` and the payload hashes are SHA2-256 or SHA2-384, and one of them for a
+whole bundle: the packer writes the hash the classical signature is over, SHA2-384 for ECDSA
+P-384 and SHA2-256 for the other two, so that a consumer hashes the manifest once. It rejects a
+config that states another hash, or a payload hash that is not the manifest's. ML-DSA-87 is
+pure FIPS 204 ML-DSA signed over the raw signed region with the empty context. We do not
+pre-hash and do not use HashML-DSA. A signer or verifier that computes the message
+representative μ itself produces or accepts the same signature, so that is an implementation
+choice, not a different construction. ML-DSA-87 signs through the `local` authority only; the
+classical class signs through `local` or `aws`. The specification defines more values; the
+packer rejects them at config-load time.
+
+That set is what the packer signs and the validator library implements. It does not say what a
+consumer accepts. Each consumer accepts only the algorithms its build configuration enables,
+and that holds for every algorithm above, so a producer signs with one its target enables.
+Adding an algorithm to the set requires the validator library to implement it and a deliberate
+amendment to these rules.
 
 Encryption, when enabled, is AES-CBC with KBKDF-derived keys, either 128- or 256-bit per the
-manifest's `encryption_type`; mode, key length and KDF parameters including the input-block
-construction must match the boot ROM's expectations.
+manifest's `encryption_type`. The packer fixes the mode, the key length and the KDF parameters,
+including the input-block construction; `README.md`, "Payload encryption", states them. A
+consumer's decryption callback must derive the key and decrypt the same way, or it cannot read
+the payload.
 
-Algorithm and parameter selection is bounded by what the boot ROM accepts, not by what is
-theoretically secure. Any deviation is rejected at config-load time with a precise error
-naming the offending field.
+Algorithm and parameter selection is bounded by the set this tooling implements, not by what
+is theoretically secure. Any deviation is rejected at config-load time with a precise error
+naming the offending field. A consumer's build configuration narrows that set to what it
+accepts, for hashes, ciphers and key derivation as for signatures.
 
 ### Deterministic and reproducible output
 
 Identical inputs must produce byte-identical output. Non-deterministic inputs — timestamps,
 IVs, salts, non-deterministic signature schemes — either default to a stable value or are
-supplied explicitly by the caller. They must not silently vary between runs. ECDSA uses RFC
-6979 specifically to preserve this; the rest of the pipeline holds the same line.
+supplied explicitly by the caller. They must not silently vary between runs. The `local`
+authority signs ECDSA with RFC 6979 specifically to preserve this; the rest of the pipeline
+holds the same line.
 
-One exception: the PQC signature value. `cryptography` signs ML-DSA hedged and exposes no
-deterministic mode, so the first `signature_size_pqc` bytes of an OCA-PQC body's
-`signature_pqc` (offset 6495; 4627 bytes for ML-DSA-87) — and that span wherever such a body
-sits in a combined image — may differ between runs. Every other byte stays byte-identical,
-including `manifest_hash`, the classical signature, and the zero padding of `signature_pqc`.
-Tests that pin or compare packed bytes mask exactly that span
+Two signature values are the exceptions:
+
+- **The PQC signature value.** `cryptography` signs ML-DSA hedged and exposes no deterministic
+  mode, so the first `signature_size_pqc` bytes of an OCA-PQC body's `signature_pqc` (offset
+  6495; 4627 bytes for ML-DSA-87) may differ between runs.
+- **An ECDSA signature made through `aws`.** AWS KMS chooses the ECDSA nonce itself and has no
+  option for RFC 6979, so the first `signature_size_classic` bytes of `signature_classic`
+  (offset 3172 in an OCA-Classic body, 5903 in an OCA-PQC one) may differ between runs of a
+  config that signs P-256 or P-384 through `aws`. An RSA-3072 signature does not: PKCS#1 v1.5
+  has no random input, whichever authority signs.
+
+Each span moves with its body in a combined image. Every other byte stays byte-identical,
+including `manifest_hash`, a classical signature made by `local`, and the zero padding after
+each signature. Tests that pin or compare packed bytes mask exactly the PQC span
 (`oca_fixtures.manifest_reader.mask_pqc_signature`) and verify the signature instead of
-comparing it; release diffs do the same.
+comparing it; release diffs do the same, for either span.
 
 Release artifacts are audited, re-signed and diffed against rebuilds. A field that varies run
 to run destroys that.
@@ -691,6 +722,11 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | A `pqc-only` build verifies a classically signed manifest, or `[variants] oca_classic = false` sits beside `[signature_classic]` algorithms that are on | Expected. `[variants]` picks manifest layouts and `[signature_classic]` picks signature algorithms, which an OCA-PQC manifest carries too. For a build that verifies PQC signatures alone, also turn off every `[signature_classic]` algorithm and both `[der]` encodings |
 | `oca-combined` treated as a third manifest variant | It is a packaging mode that places already-built bundles; only `oca-classic` and `oca-pqc` are formats |
 | Two builds of the same PQC-signed config differ | Expected. ML-DSA signing is hedged, so the PQC signature value — `signature_size_pqc` bytes from OCA-PQC offset 6495, 4627 for ML-DSA-87 — varies between builds. Compare with `oca_fixtures.manifest_reader.mask_pqc_signature` and verify the signature instead — see "Deterministic and reproducible output" |
+| Two builds of the same config signed with ECDSA through `aws` differ | Expected. AWS KMS has no option for RFC 6979, so the classical signature value — the first `signature_size_classic` bytes of `signature_classic` — may vary between builds. Compare every other byte and verify the signature instead — see "Deterministic and reproducible output". ECDSA through `local`, and RSA-3072 through either authority, do not vary |
+| A config is rejected naming `manifest_hash_type` or `payload_hash_type` | The packer writes one hash for a bundle: the one its classical signature is over, SHA2-384 for ECDSA P-384 and SHA2-256 for RSA-3072 and ECDSA P-256, and the payload's hashes follow the manifest's. Remove the field, or state the value the message names. `README.md`, "Manifest and payload hashes", has the table |
+| `verify_signature` is handed `message->digest == NULL` for a classical signature, or a boot fails `SIGNATURE_DIGEST_REQUIRED` | A condition `oca_check_signature()` states in `lib/oca_validator.h` did not hold. For a manifest from other tooling it is usually a `manifest_hash_type` that is not the hash the signature is over, which the packer never writes; for a sequence composed by hand, read the list there. Hash `message->region` in the callback, or return `OCA_FAIL_SIGNATURE_DIGEST_REQUIRED` on a part that cannot |
+| `tests/test_oca_digest_handover_mutations.py` fails saying the text of a rule has changed | Each case there replaces the library's text for one rule of the digest hand-over and requires a unit test to fail without it. The text it replaces was edited. Rewrite the case for the new text and see its unit test fail again; do not delete the case |
+| A build refuses every ECDSA P-384 bundle with `ALGORITHM_NOT_ENABLED` although `ecdsa_p384_sha384` is on | The packer hashes a P-384 bundle with SHA2-384, and the build's configuration leaves `[hash] sha2_384` out. A switch left out is off. `gen_config.py` prints a note for a signature algorithm enabled without its hash when it writes the header |
 | A config is rejected over a signing field after setting `secure_boot: 0` or `secure_boot_classic: 0` | A signing field of a class that is off describes a signature the manifest will not carry, so the packer rejects it by name — a `0` or empty value included, since that still names the field; with secure boot off, both classes are. Remove it, or turn the class on. The two ROOT-key revocation bitmaps are not signing fields and may ride on any secure manifest |
 | Loading the ML-DSA-87 key fails with "this cryptography build cannot sign with ML-DSA-87" | The installed `cryptography` has no ML-DSA. Install 48.0.0 or later from its wheels, which bundle a new enough OpenSSL |
 | `oca-validate` refuses a hybrid or PQC-signed bundle with `ROOT_KEY_UNAUTHORIZED` despite `--root-key-digest` | Each signature class is authorized by its own anchor only, and an anchor only for the slot it is held at. Pass `--root-key-digest-pqc` for the PQC key as well, with a `<slot>:` prefix when the manifest selects a slot other than 0; a digest never authorizes the other family's key |

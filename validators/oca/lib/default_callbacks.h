@@ -42,16 +42,15 @@ oca_result_t       oca_default_hash(
  * Verifies nothing and never reports success, so an integration that forgot to
  * wire signature verification fails closed instead of booting unverified.
  *
- * @param[in] signature          Ignored.
- * @param[in] public_key         Ignored.
- * @param[in] signed_region      Ignored.
- * @param[in] signed_region_len  Ignored.
+ * @param[in] signature   Ignored.
+ * @param[in] public_key  Ignored.
+ * @param[in] message     Ignored.
  * @retval OCA_FAIL_CALLBACK_UNAVAILABLE  Always.
  */
 oca_result_t       oca_default_verify_signature(
                        const oca_crypto_blob_t *signature,
                        const oca_crypto_blob_t *public_key,
-                       const uint8_t *signed_region, size_t signed_region_len);
+                       const oca_signed_message_t *message);
 
 /**
  * @brief Unavailable-sentinel stub for an unwired get_identity_bytes callback.

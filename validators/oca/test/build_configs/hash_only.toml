@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 #
-# Build configuration for the `hash-only` target: the least a build can be.
-# It checks each manifest's and payload's integrity against their digests and
-# verifies no signature, for a part that does not use secure boot.
+# Build configuration for the `hash-only` target: one hash and no signature.
+# It checks each manifest's and payload's integrity against their SHA2-256
+# digests and verifies no signature, for a part that does not use secure boot.
+# A manifest that names another hash is refused as not enabled.
 #
 # Every signature algorithm, DER encoding and payload encryption setting is
 # left out, so each is off, and [secure_boot] disabled declares that on

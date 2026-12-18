@@ -34,7 +34,7 @@ cryptography transition.
 
 Key features:
 - **Manifest-based packaging**: YAML config files define the bundle; `manifest_format` picks the variant
-- **Secure boot / signing**: RSA-3072 and ECDSA P-256 via local keys or AWS KMS, and post-quantum
+- **Secure boot / signing**: RSA-3072, ECDSA P-256 and ECDSA P-384 via local keys or AWS KMS, and post-quantum
   signatures (ML-DSA-87 today) via local keys, alone or alongside a classical signature
   (hybrid); HSM is reserved
 - **Payload encryption**: AES-256-CBC (default) or AES-128-CBC, keyed by a
@@ -223,7 +223,7 @@ signed region. `secure_boot_classic` and `secure_boot_pqc` choose which:
 
 | Signed with | Variant | `secure_boot_classic` | `secure_boot_pqc` | `secure_boot_control` |
 |---|---|---|---|---|
-| RSA-3072 or ECC P-256 | `oca-classic` or `oca-pqc` | 1 (the default) | 0 (the default) | `0x03` |
+| RSA-3072, ECC P-256 or ECC P-384 | `oca-classic` or `oca-pqc` | 1 (the default) | 0 (the default) | `0x03` |
 | Classical **and** PQC (hybrid) | `oca-pqc` | 1 | 1 | `0x07` |
 | PQC only | `oca-pqc` | 0 | 1 | `0x05` |
 
@@ -233,7 +233,7 @@ same on either variant:
 ```yaml
 manifest_format: oca-classic        # or oca-pqc
 secure_boot: 1
-signature_type: 0x01                # RSA-3072 PKCS#1 v1.5 / SHA-256; 0x05 for ECC P-256
+signature_type: 0x01                # RSA-3072 PKCS#1 v1.5 / SHA-256; 0x05 for ECC P-256, 0x06 for ECC P-384
 signing_authority: local            # or aws
 signing_key_file: "<path to classical private key>"
 public_key_select_classic: 0x01     # authorize classical key slot 0
@@ -286,8 +286,8 @@ PQC-only and hybrid signing.
 | Area | Supported | Deferred to a future feature pass |
 |------|-----------|-----------------------------------|
 | Format selector | `oca-classic`, `oca-pqc`, `oca-combined` | — |
-| Signature algorithm | Classical class: RSA-3072 PKCS#1 v1.5 + SHA-256 (`0x01`), ECC P-256 + SHA-256 (`0x05`), for both variants. PQC class (`oca-pqc`): ML-DSA-87 (`signature_type_pqc: 0x33`). PQC-only and hybrid signing | RSA-PSS, RSA-4096, ECC P-384, Ed25519; ML-DSA-44 / -65, FN-DSA, SLH-DSA; KEM (ML-KEM) |
-| Hash algorithm | SHA-256 (`0x01`) | All others (`manifest_hash_type` / `payload_hash_type` ≠ `0x01`) |
+| Signature algorithm | Classical class: RSA-3072 PKCS#1 v1.5 + SHA-256 (`0x01`), ECC P-256 + SHA-256 (`0x05`), ECC P-384 + SHA-384 (`0x06`), for both variants. PQC class (`oca-pqc`): ML-DSA-87 (`signature_type_pqc: 0x33`). PQC-only and hybrid signing | RSA-PSS, RSA-4096, ECC P-521, Ed25519, Ed448; ML-DSA-44 / -65, FN-DSA, SLH-DSA; KEM (ML-KEM) |
+| Hash algorithm | SHA2-256 (`0x01`) and SHA2-384 (`0x02`), one for the whole bundle. A classically signed manifest takes the hash its signature is over; see [Manifest and payload hashes](#manifest-and-payload-hashes) | SHA2-512, SHA3 and SHAKE256; a `manifest_hash_type` other than the hash the classical signature is over; a `payload_hash_type` other than the manifest's |
 | Signing authority | `local`, `aws` for the classical class; `local` for ML-DSA-87 | `hsm`; `aws` for ML-DSA-87 |
 | Payload encryption | AES-256-CBC (`0x02`, the default) and AES-128-CBC (`0x01`), key derived from a pre-shared secret via SP 800-108r1 CTR-HMAC-SHA-256 over the 192-byte input block (`local` authority) | KEM-wrapped keys, any other cipher or KDF identifier, `aws` / `hsm` encryption authority |
 | Multi-image payload | Yes (`PTOC` TOC of 280-byte entries; images 8-byte aligned) | — |
@@ -300,6 +300,60 @@ PQC-only and hybrid signing.
 Configs that trigger a deferred feature fail fast with a single-line error of
 the form `error: OCA feature deferred to future pass: <feature> (field <field>)`
 within one second of tool invocation.
+
+### Manifest and payload hashes
+
+A bundle carries four kinds of hash:
+
+- `manifest_hash`, over the manifest's signed region.
+- `payload_hash`, over the payload's table of contents. For an encrypted
+  payload it is over the whole ciphertext instead.
+- `payload_hash_chain`, a chain over the plaintext table of contents and every
+  image.
+- One hash per image, in that image's table-of-contents entry.
+
+`manifest_hash_type` names the first and `payload_hash_type` the other three.
+The packer writes SHA2-256 (`0x01`) or SHA2-384 (`0x02`), and one of them for
+the whole bundle.
+
+A classical signature is over a digest of the signed region, and `manifest_hash`
+is a digest of the same bytes. The packer uses one hash for both, so a consumer
+hashes the manifest once: the digest that checks `manifest_hash` is the digest
+the signature is verified against.
+
+| Signed with | Hash of the bundle |
+|---|---|
+| RSA-3072 (`0x01`) or ECC P-256 (`0x05`) | SHA2-256 |
+| ECC P-384 (`0x06`) | SHA2-384 |
+| ML-DSA-87 alone, or nothing | SHA2-256, or SHA2-384 when the config states it |
+
+Leave both fields out and the packer writes the hash in the table. Stating one is
+allowed when it agrees:
+
+```yaml
+signature_type: 0x06                # ECC P-384, over a SHA2-384 digest
+manifest_hash_type: 0x02            # optional: SHA2-384 is what 0x06 gives
+payload_hash_type: 0x02             # optional: follows manifest_hash_type
+```
+
+The packer rejects a `manifest_hash_type` that is not the hash the classical
+signature is over, and a `payload_hash_type` that is not the manifest's, naming
+the field. The format allows both combinations. This tooling does not write
+them, because each makes a consumer compute a second hash. ML-DSA-87 signs the
+signed region itself, not a digest of it, so it sets no hash: a hybrid manifest
+takes the hash of its classical signature.
+
+One hash for a bundle is not always one hash for a consumer. An encrypted
+payload's key is derived with HMAC-SHA-256 whatever the bundle's hash, so a
+consumer of ECC P-384 bundles needs SHA-256 as well if it decrypts.
+
+A consumer accepts only the hashes its build enables. The validator library
+checks each field by its own type and holds a manifest to no rule between the
+two. It hands the consumer's signature verifier the digest it computed for
+`manifest_hash` when that is the digest the signature is over, which is every
+bundle this packer signs classically; see
+[validators/oca/INTEGRATION.md](validators/oca/INTEGRATION.md), "The digest the
+verifier is handed".
 
 ### Payload encryption
 
@@ -763,10 +817,24 @@ Secure boot ensures that only authorized firmware can execute on the device. Whe
 
 **ECC P-256 (`signature_type: 0x05`)**
 - NIST P-256 curve (secp256r1)
-- ECDSA with deterministic signing (RFC 6979)
+- ECDSA. The `local` authority signs deterministically (RFC 6979). AWS KMS has
+  no option for that, so a signature made through `aws` may differ between
+  builds of the same config, while every other byte of the bundle is
+  reproducible
 - SHA-256 digest
 - 64-byte signatures (32-byte r + 32-byte s Big Ints)
 - Smaller signature and key sizes, higher security
+
+**ECC P-384 (`signature_type: 0x06`)**
+- NIST P-384 curve (secp384r1)
+- ECDSA, deterministic (RFC 6979) through `local` and not through `aws`, as
+  for P-256
+- SHA-384 digest of the signed region. `manifest_hash` and the payload hashes
+  are SHA2-384 too, so a consumer hashes the manifest once and its integrity
+  checks need no second hash. Decrypting a payload still does: the key
+  derivation is HMAC-SHA-256
+- 96-byte signatures (48-byte r + 48-byte s Big Ints), or DER up to 104 bytes
+- About 192-bit security strength, where RSA-3072 and P-256 give about 128
 
 **ML-DSA-87 (`signature_type_pqc: 0x33`, `oca-pqc` only)**
 - FIPS 204 ML-DSA-87, the first algorithm supported in the post-quantum signature class

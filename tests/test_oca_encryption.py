@@ -128,7 +128,7 @@ def test_encrypted_roundtrip_and_hashes(tmp_path, fmt, etype):
     assert enc._aes_cbc_decrypt(key, bytes.fromhex(_IV_HEX), payload) == clear_payload
 
     # payload_hash covers the ciphertext; hashed_length == payload_length == len(ciphertext).
-    ph = body[oca_consts.OFF_PAYLOAD_HASH:oca_consts.OFF_PAYLOAD_HASH + oca_consts.MANIFEST_HASH_DIGEST_SIZE]
+    ph = body[oca_consts.OFF_PAYLOAD_HASH:oca_consts.OFF_PAYLOAD_HASH + hashlib.sha256().digest_size]
     assert ph == hashlib.sha256(payload).digest()
     hashed_len = int.from_bytes(body[oca_consts.OFF_PAYLOAD_HASHED_LENGTH:
                                      oca_consts.OFF_PAYLOAD_HASHED_LENGTH + 8], "little")

@@ -1,11 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 /*
- * openssl_crypto.c — SHA-256 + signature verification via OpenSSL 3.5+ EVP.
+ * openssl_crypto.c — digests and signature verification via OpenSSL 3.5+ EVP.
+ *
+ * The hash callback computes SHA2-256 and SHA2-384, the two a build can
+ * enable.
  *
  * The verify callback handles every supported primitive type:
  *   RSA-3072 PKCS#1 v1.5 + SHA-256  (signature_type = 0x01)
  *   ECDSA P-256 + SHA-256           (signature_type = 0x05)
+ *   ECDSA P-384 + SHA-384           (signature_type = 0x06)
  *   ML-DSA-87                       (signature_type_pqc = 0x33)
  *
  * ML-DSA-87 is pure FIPS 204 ML-DSA.Verify over the signed region itself with
@@ -25,15 +29,21 @@
  *
  *   Public key, raw (0x02)  RSA: big-endian modulus || 4-byte big-endian
  *                                exponent (388 bytes)
- *                           EC:  SEC1 uncompressed point (65 bytes)
+ *                           EC:  SEC1 uncompressed point (65 bytes for
+ *                                P-256, 97 for P-384)
  *   Public key, DER (0x01)  PKCS#1 RSAPublicKey. NOT SubjectPublicKeyInfo —
  *                           the format's DER encoding is the structure for the
  *                           value itself, with no AlgorithmIdentifier wrapper.
  *   Signature,  raw (0x02)  RSA: the 384-byte big-endian integer
- *                           EC:  r || s, each 32 bytes big-endian
+ *                           EC:  r || s, each one coordinate wide and
+ *                                big-endian (32 bytes for P-256, 48 for P-384)
  *   Signature,  DER (0x01)  EC only: an RFC 3279 ECDSA-Sig-Value
  *
  * OpenSSL wants an ECDSA signature as DER, so the raw form is re-encoded here.
+ *
+ * A classical signature is verified against the digest the library hands
+ * over, when it hands one, and the signed region is not hashed again.
+ * Otherwise the region is hashed here, with the hash the primitive names.
  */
 
 #include "openssl_crypto.h"
@@ -51,6 +61,7 @@
 #include <openssl/opensslv.h>
 #include <openssl/param_build.h>
 #include <openssl/pem.h>
+#include <openssl/rsa.h>
 #include <openssl/x509.h>
 
 #if OPENSSL_VERSION_NUMBER < 0x30500000L
@@ -61,21 +72,20 @@ oca_result_t openssl_hash(oca_hash_type_t type,
                           const uint8_t *msg, size_t msg_len,
                           uint8_t *out_digest, size_t digest_len)
 {
-    if (type != OCA_HASH_TYPE_SHA2_256 || digest_len != 32u) {
+    const EVP_MD *md;
+    switch (type) {
+        case OCA_HASH_TYPE_SHA2_256: md = EVP_sha256(); break;
+        case OCA_HASH_TYPE_SHA2_384: md = EVP_sha384(); break;
+        default: return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    /* The library asks for exactly the digest's size. Anything else is a
+     * request this backend cannot answer. */
+    if (EVP_MD_get_size(md) <= 0 || digest_len != (size_t)EVP_MD_get_size(md)) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
-    return openssl_sha256(msg, msg_len, out_digest);
-}
-
-oca_result_t openssl_sha256(const uint8_t *msg, size_t msg_len,
-                            uint8_t out_digest[32])
-{
-    unsigned out_len = 32u;
-    if (EVP_Digest(msg, msg_len, out_digest, &out_len,
-                   EVP_sha256(), NULL) != 1) {
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
-    }
-    if (out_len != 32u) {
+    unsigned out_len = 0u;
+    if (EVP_Digest(msg, msg_len, out_digest, &out_len, md, NULL) != 1
+        || out_len != digest_len) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
     return OCA_OK;
@@ -139,9 +149,52 @@ static int all_zero(const uint8_t *p, size_t len)
 #define RSA_3072_MODULUS_BYTES      384u
 #define RSA_PUBLIC_EXPONENT_BYTES     4u
 #define RAW_RSA_PUBLIC_KEY_BYTES    (RSA_3072_MODULUS_BYTES + RSA_PUBLIC_EXPONENT_BYTES)
-#define EC_P256_COORD_BYTES          32u
-#define RAW_EC_PUBLIC_KEY_BYTES     (1u + (2u * EC_P256_COORD_BYTES))
-#define RAW_EC_SIGNATURE_BYTES      (2u * EC_P256_COORD_BYTES)
+
+/* What an ECDSA primitive fixes: its curve, under OpenSSL's name for the
+ * group; the width of one coordinate, which is also the width of r and of s;
+ * and the digest it signs. */
+typedef struct {
+    oca_primitive_type_t primitive;
+    const char *group;
+    size_t coord_bytes;
+    const EVP_MD *(*digest)(void);
+} ecdsa_parameters_t;
+
+static const ecdsa_parameters_t ECDSA_PARAMETERS[] = {
+    { OCA_PRIMITIVE_ECDSA_P256_SHA256, "prime256v1", 32u, EVP_sha256 },
+    { OCA_PRIMITIVE_ECDSA_P384_SHA384, "secp384r1",  48u, EVP_sha384 },
+};
+
+/* The parameters of an ECDSA primitive, or NULL for any other primitive. */
+static const ecdsa_parameters_t *ecdsa_parameters(oca_primitive_type_t primitive)
+{
+    for (size_t i = 0u; i < sizeof ECDSA_PARAMETERS / sizeof ECDSA_PARAMETERS[0]; ++i) {
+        if (ECDSA_PARAMETERS[i].primitive == primitive) {
+            return &ECDSA_PARAMETERS[i];
+        }
+    }
+    return NULL;
+}
+
+/* The length of a raw EC public key: a SEC1 prefix byte and two coordinates. */
+static size_t raw_ec_public_key_bytes(const ecdsa_parameters_t *ecdsa)
+{
+    return 1u + (2u * ecdsa->coord_bytes);
+}
+
+/* The length of a raw ECDSA signature: r || s. */
+static size_t raw_ec_signature_bytes(const ecdsa_parameters_t *ecdsa)
+{
+    return 2u * ecdsa->coord_bytes;
+}
+
+/* Whether a raw value is exactly the length its algorithm fixes. The blob's
+ * length is the size the library validated, and a raw value fills all of it.
+ * The field is wider, and the bytes past the length are not read. */
+static int raw_length_is(const oca_crypto_blob_t *blob, size_t expected)
+{
+    return blob->length == expected && blob->length <= blob->field_length;
+}
 
 /**
  * @brief Build an EVP_PKEY from a raw RSA public key.
@@ -190,15 +243,16 @@ done:
 }
 
 /**
- * @brief Build an EVP_PKEY from a SEC1 uncompressed P-256 point.
+ * @brief Build an EVP_PKEY from a SEC1 uncompressed point.
  *
  * The point is 0x04 || X || Y with both coordinates big-endian, which is what
  * the raw EC public-key encoding carries.
  *
- * @param[in] raw  RAW_EC_PUBLIC_KEY_BYTES of point material.
+ * @param[in] raw    raw_ec_public_key_bytes() of point material.
+ * @param[in] ecdsa  The primitive's parameters, which name the curve.
  * @return A caller-owned EVP_PKEY, or NULL if any OpenSSL step failed.
  */
-static EVP_PKEY *ec_key_from_raw(const uint8_t *raw)
+static EVP_PKEY *ec_key_from_raw(const uint8_t *raw, const ecdsa_parameters_t *ecdsa)
 {
     OSSL_PARAM_BLD *bld = OSSL_PARAM_BLD_new();
     OSSL_PARAM *params = NULL;
@@ -209,9 +263,9 @@ static EVP_PKEY *ec_key_from_raw(const uint8_t *raw)
         goto done;
     }
     if (OSSL_PARAM_BLD_push_utf8_string(bld, OSSL_PKEY_PARAM_GROUP_NAME,
-                                        "prime256v1", 0) != 1
-        || OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY,
-                                            raw, RAW_EC_PUBLIC_KEY_BYTES) != 1) {
+                                        ecdsa->group, 0) != 1
+        || OSSL_PARAM_BLD_push_octet_string(bld, OSSL_PKEY_PARAM_PUB_KEY, raw,
+                                            raw_ec_public_key_bytes(ecdsa)) != 1) {
         goto done;
     }
     params = OSSL_PARAM_BLD_to_param(bld);
@@ -241,8 +295,9 @@ done:
  *
  * @param[in] public_key  The key blob, with its encoding and primitive type.
  * @return A caller-owned EVP_PKEY, or NULL if the encoding is undefined for the
- *         declared primitive, the field is too small, parsing failed, or a DER
- *         key does not occupy exactly its declared length.
+ *         declared primitive, a raw key is not exactly its algorithm's length,
+ *         parsing failed, or a DER key does not occupy exactly its declared
+ *         length.
  */
 static EVP_PKEY *decode_public_key(const oca_crypto_blob_t *public_key)
 {
@@ -265,16 +320,17 @@ static EVP_PKEY *decode_public_key(const oca_crypto_blob_t *public_key)
         return NULL;
     }
     if (public_key->primitive_type == OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256) {
-        if (public_key->field_length < RAW_RSA_PUBLIC_KEY_BYTES) {
+        if (!raw_length_is(public_key, RAW_RSA_PUBLIC_KEY_BYTES)) {
             return NULL;
         }
         return rsa_key_from_raw(public_key->bytes);
     }
-    if (public_key->primitive_type == OCA_PRIMITIVE_ECDSA_P256_SHA256) {
-        if (public_key->field_length < RAW_EC_PUBLIC_KEY_BYTES) {
+    const ecdsa_parameters_t *ecdsa = ecdsa_parameters(public_key->primitive_type);
+    if (ecdsa != NULL) {
+        if (!raw_length_is(public_key, raw_ec_public_key_bytes(ecdsa))) {
             return NULL;
         }
-        return ec_key_from_raw(public_key->bytes);
+        return ec_key_from_raw(public_key->bytes, ecdsa);
     }
     return NULL;
 }
@@ -285,17 +341,20 @@ static EVP_PKEY *decode_public_key(const oca_crypto_blob_t *public_key)
  * OpenSSL's verify path takes an ECDSA-Sig-Value, so the fixed-width raw form
  * has to be converted before use.
  *
- * @param[in]  raw      RAW_EC_SIGNATURE_BYTES of signature material.
- * @param[out] out      Receives an OpenSSL-allocated DER buffer, which the
- *                      caller frees with OPENSSL_free(). Untouched on failure.
- * @param[out] out_len  Receives the DER length. Untouched on failure.
+ * @param[in]  raw          r then s, each coord_bytes wide.
+ * @param[in]  coord_bytes  The width of r and of s for the curve.
+ * @param[out] out          Receives an OpenSSL-allocated DER buffer, which the
+ *                          caller frees with OPENSSL_free(). Untouched on
+ *                          failure.
+ * @param[out] out_len      Receives the DER length. Untouched on failure.
  * @return 1 on success, 0 if any allocation or encoding step failed.
  */
-static int ecdsa_raw_to_der(const uint8_t *raw, unsigned char **out, size_t *out_len)
+static int ecdsa_raw_to_der(const uint8_t *raw, size_t coord_bytes,
+                            unsigned char **out, size_t *out_len)
 {
     ECDSA_SIG *sig = ECDSA_SIG_new();
-    BIGNUM *r = BN_bin2bn(raw, (int)EC_P256_COORD_BYTES, NULL);
-    BIGNUM *s = BN_bin2bn(raw + EC_P256_COORD_BYTES, (int)EC_P256_COORD_BYTES, NULL);
+    BIGNUM *r = BN_bin2bn(raw, (int)coord_bytes, NULL);
+    BIGNUM *s = BN_bin2bn(raw + coord_bytes, (int)coord_bytes, NULL);
     int ok = 0;
 
     if (sig == NULL || r == NULL || s == NULL) {
@@ -462,13 +521,70 @@ static int rsa_exponent_acceptable(const EVP_PKEY *pkey)
     return ok;
 }
 
+/* The options --verify-from-digest-only is read from. */
+static const cli_options_t *g_verify_options;
+
+void openssl_verify_bind(const cli_options_t *opt)
+{
+    g_verify_options = opt;
+}
+
+/**
+ * @brief Verify a classical signature against a digest already computed.
+ *
+ * @param[in] pkey        The public key.
+ * @param[in] md          The hash the primitive names.
+ * @param[in] sig         The signature, as OpenSSL reads it.
+ * @param[in] sig_len     Its length.
+ * @param[in] digest      The digest of the signed region.
+ * @param[in] digest_len  Its length, which must be @p md's digest size.
+ * @param[in] digest_type The hash it is a digest of, which must be @p md.
+ * @retval OCA_OK                        Signature verified.
+ * @retval OCA_FAIL_SIGNATURE            Verification mismatch, or a digest of
+ *                                       another hash or length than @p md's.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE An OpenSSL allocation failure.
+ */
+static oca_result_t verify_against_digest(EVP_PKEY *pkey, const EVP_MD *md,
+                                          const unsigned char *sig, size_t sig_len,
+                                          const uint8_t *digest, size_t digest_len,
+                                          oca_hash_type_t digest_type)
+{
+    const EVP_MD *handed = NULL;
+    switch (digest_type) {
+        case OCA_HASH_TYPE_SHA2_256: handed = EVP_sha256(); break;
+        case OCA_HASH_TYPE_SHA2_384: handed = EVP_sha384(); break;
+        default: break;
+    }
+    if (handed == NULL || EVP_MD_get_type(handed) != EVP_MD_get_type(md)) {
+        return OCA_FAIL_SIGNATURE;
+    }
+    if (EVP_MD_get_size(md) <= 0 || digest_len != (size_t)EVP_MD_get_size(md)) {
+        return OCA_FAIL_SIGNATURE;
+    }
+    EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new(pkey, NULL);
+    if (ctx == NULL) {
+        return OCA_FAIL_CALLBACK_UNAVAILABLE;
+    }
+    oca_result_t result = OCA_FAIL_SIGNATURE;
+    if (EVP_PKEY_verify_init(ctx) == 1
+        && (EVP_PKEY_get_base_id(pkey) != EVP_PKEY_RSA
+            || EVP_PKEY_CTX_set_rsa_padding(ctx, RSA_PKCS1_PADDING) == 1)
+        && EVP_PKEY_CTX_set_signature_md(ctx, md) == 1
+        && EVP_PKEY_verify(ctx, sig, sig_len, digest, digest_len) == 1) {
+        result = OCA_OK;
+    }
+    EVP_PKEY_CTX_free(ctx);
+    return result;
+}
+
 oca_result_t openssl_verify_signature(
     const oca_crypto_blob_t *signature,
     const oca_crypto_blob_t *public_key,
-    const uint8_t *signed_region, size_t signed_region_len)
+    const oca_signed_message_t *message)
 {
 
-    if (signature == NULL || public_key == NULL || signed_region == NULL) {
+    if (signature == NULL || public_key == NULL || message == NULL
+        || message->region == NULL) {
         return OCA_FAIL_INVALID_ARG;
     }
     if (signature->primitive_type != public_key->primitive_type
@@ -476,7 +592,13 @@ oca_result_t openssl_verify_signature(
         return OCA_FAIL_INVALID_ARG;
     }
     if (signature->key_algorithm == OCA_KEY_ALGO_PQC) {
-        return verify_pqc(signature, public_key, signed_region, signed_region_len);
+        return verify_pqc(signature, public_key, message->region, message->region_len);
+    }
+    /* A backend with no hash of its own verifies only from a digest it is
+     * handed. */
+    if (message->digest == NULL && g_verify_options != NULL
+        && g_verify_options->verify_from_digest_only) {
+        return OCA_FAIL_SIGNATURE_DIGEST_REQUIRED;
     }
 
     EVP_PKEY *pkey = decode_public_key(public_key);
@@ -498,15 +620,16 @@ oca_result_t openssl_verify_signature(
     const unsigned char *sig_bytes = signature->bytes;
     size_t sig_len = 0u;
     unsigned char *sig_der = NULL;      /* owned here only for the raw-EC path */
+    const ecdsa_parameters_t *ecdsa = ecdsa_parameters(signature->primitive_type);
 
     if (signature->primitive_type == OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256) {
         if (signature->encoding != OCA_ENCODING_RAW
-            || signature->field_length < RSA_3072_SIGNATURE_BYTES) {
+            || !raw_length_is(signature, RSA_3072_SIGNATURE_BYTES)) {
             EVP_PKEY_free(pkey);
             return OCA_FAIL_SIGNATURE;
         }
         sig_len = RSA_3072_SIGNATURE_BYTES;
-    } else if (signature->primitive_type == OCA_PRIMITIVE_ECDSA_P256_SHA256) {
+    } else if (ecdsa != NULL) {
         if (signature->encoding == OCA_ENCODING_DER) {
             if (signature->length <= signature->field_length) {
                 sig_len = der_sequence_total_len(signature->bytes,
@@ -518,8 +641,9 @@ oca_result_t openssl_verify_signature(
                 return OCA_FAIL_SIGNATURE;
             }
         } else if (signature->encoding == OCA_ENCODING_RAW) {
-            if (signature->field_length < RAW_EC_SIGNATURE_BYTES
-                || !ecdsa_raw_to_der(signature->bytes, &sig_der, &sig_len)) {
+            if (!raw_length_is(signature, raw_ec_signature_bytes(ecdsa))
+                || !ecdsa_raw_to_der(signature->bytes, ecdsa->coord_bytes,
+                                     &sig_der, &sig_len)) {
                 EVP_PKEY_free(pkey);
                 return OCA_FAIL_SIGNATURE;
             }
@@ -533,6 +657,17 @@ oca_result_t openssl_verify_signature(
         return OCA_FAIL_INVALID_ARG;
     }
 
+    /* RSA-3072 signs a SHA-256 digest; an ECDSA primitive names its own. */
+    const EVP_MD *digest = ecdsa != NULL ? ecdsa->digest() : EVP_sha256();
+    if (message->digest != NULL) {
+        oca_result_t handed = verify_against_digest(pkey, digest, sig_bytes, sig_len,
+                                                    message->digest, message->digest_len,
+                                                    message->digest_type);
+        OPENSSL_free(sig_der);
+        EVP_PKEY_free(pkey);
+        return handed;
+    }
+
     EVP_MD_CTX *md_ctx = EVP_MD_CTX_new();
     if (md_ctx == NULL) {
         OPENSSL_free(sig_der);
@@ -541,12 +676,12 @@ oca_result_t openssl_verify_signature(
     }
 
     oca_result_t result = OCA_OK;
-    if (EVP_DigestVerifyInit(md_ctx, NULL, EVP_sha256(), NULL, pkey) != 1) {
+    if (EVP_DigestVerifyInit(md_ctx, NULL, digest, NULL, pkey) != 1) {
         result = OCA_FAIL_SIGNATURE;
     } else {
         int rc = EVP_DigestVerify(md_ctx,
                                   sig_bytes, sig_len,
-                                  signed_region, signed_region_len);
+                                  message->region, message->region_len);
         if (rc != 1) {
             result = OCA_FAIL_SIGNATURE;
         }

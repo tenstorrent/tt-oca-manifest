@@ -45,19 +45,26 @@ disabled = false
 [hash]
 # Digests this build computes, for both manifest_hash_type and
 # payload_hash_type. Every manifest carries a manifest_hash, so at least one
-# must be on. The format also defines the other SHA2 and SHA3 lengths and
-# SHAKE256, not implemented yet.
+# must be on. The packer hashes a bundle with the hash its classical signature
+# is over: sha2_256 for RSA-3072 and ECDSA P-256, sha2_384 for ECDSA P-384. A
+# build that verifies one of those needs its hash on to accept such a bundle.
+# These switches cover those two fields only: payload decryption derives its
+# key with HMAC-SHA-256 whichever is on.
+# The format also defines SHA2-512, the SHA3 lengths and SHAKE256, not
+# implemented yet.
 sha2_256 = true
+sha2_384 = true
 
 [signature_classic]
 # Classical signature algorithms this build verifies, in a manifest of either
 # variant. Any algorithm not listed here as true is refused with
 # OCA_FAIL_ALGORITHM_NOT_ENABLED. The format also defines rsa_3072_pss_sha256,
-# rsa_4096_pkcs1v15_sha512, rsa_4096_pss_sha512, ecdsa_p384_sha384,
-# ecdsa_p521_sha512, ed25519 and ed448; the library has no rules for those
-# yet, so turning one on stops the build.
+# rsa_4096_pkcs1v15_sha512, rsa_4096_pss_sha512, ecdsa_p521_sha512, ed25519 and
+# ed448; the library has no rules for those yet, so turning one on stops the
+# build.
 rsa_3072_pkcs1v15_sha256 = true
 ecdsa_p256_sha256 = true
+ecdsa_p384_sha384 = true
 
 [signature_pqc]
 # Post-quantum signature algorithms this build verifies; needs [variants]

@@ -16,7 +16,6 @@ hashing, and byte-layout logic.
 
 from __future__ import annotations
 
-import hashlib
 from typing import Any, Dict, Iterable, List, Tuple
 
 from . import constants as oca_consts
@@ -46,6 +45,7 @@ def _next_aligned(pos: int) -> int:
 
 def assemble_multi_image_payload(
     images: List[Dict[str, Any]],
+    hash_type: int = oca_consts.OcaClassicHashType.SHA2_256.value,
 ) -> Tuple[bytes, int, List[Tuple[int, int]]]:
     """Assemble a multi-image OCA payload.
 
@@ -204,7 +204,7 @@ def assemble_multi_image_payload(
             "version": im["version"],
             **{key: im[key] for key in OPTIONAL_ENTRY_FIELDS},
         }
-        entries_bytes += build_toc_entry(entry_meta, im["bytes"])
+        entries_bytes += build_toc_entry(entry_meta, im["bytes"], hash_type)
         entry_image_byte_ranges.append((im["offset"], im["length"]))
 
     # --- 6. Assemble: header + entries + image bytes (with per-image alignment padding). ---
@@ -257,6 +257,7 @@ def compute_payload_hashes(
     toc_byte_count: int,
     entry_image_byte_ranges: Iterable[Tuple[int, int]],
     ciphertext: bytes = None,
+    hash_type: int = oca_consts.OcaClassicHashType.SHA2_256.value,
 ) -> Tuple[bytes, bytes]:
     """Compute the two payload-level hash fields:
 
@@ -268,20 +269,19 @@ def compute_payload_hashes(
                            manifest. Computed identically on both paths.
 
     Returns (payload_hash_field, payload_hash_chain_field), each 64 bytes with
-    the digest at offset 0 and trailing 0x00 bytes. The packer uses SHA-256
-    (payload_hash_type = 0x01); the field width accommodates other digest types
-    the format permits.
+    the digest at offset 0 and trailing 0x00 bytes. `hash_type` is the
+    manifest's payload_hash_type, and every digest here is of that type.
     """
     if ciphertext is not None:
-        payload_hash_digest = hashlib.sha256(ciphertext).digest()
+        payload_hash_digest = oca_consts.hash_digest(hash_type, ciphertext)
     else:
-        payload_hash_digest = hashlib.sha256(payload_bytes[:toc_byte_count]).digest()
+        payload_hash_digest = oca_consts.hash_digest(hash_type, payload_bytes[:toc_byte_count])
     payload_hash_field = payload_hash_digest.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
 
-    h = hashlib.sha256(payload_bytes[:toc_byte_count]).digest()
+    h = oca_consts.hash_digest(hash_type, payload_bytes[:toc_byte_count])
     for off, ln in entry_image_byte_ranges:
-        entry_hash = hashlib.sha256(payload_bytes[off : off + ln]).digest()
-        h = hashlib.sha256(h + entry_hash).digest()
+        entry_hash = oca_consts.hash_digest(hash_type, payload_bytes[off : off + ln])
+        h = oca_consts.hash_digest(hash_type, h + entry_hash)
     payload_hash_chain_field = h.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
 
     return payload_hash_field, payload_hash_chain_field

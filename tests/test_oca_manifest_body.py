@@ -140,11 +140,11 @@ def test_manifest_hash_independently_recomputes(minimal_config):
     body = _manifest_body(_generate(minimal_config))
     signed_region = body[: oca_consts.OCA_CLASSIC_SIGNED_REGION_END]  # bytes [0, 3145)
     expected = hashlib.sha256(signed_region).digest()
-    embedded_hash = body[oca_consts.OFF_MANIFEST_HASH : oca_consts.OFF_MANIFEST_HASH + oca_consts.MANIFEST_HASH_DIGEST_SIZE]
+    embedded_hash = body[oca_consts.OFF_MANIFEST_HASH : oca_consts.OFF_MANIFEST_HASH + hashlib.sha256().digest_size]
     assert embedded_hash == expected
     # Trailing bytes of the 64-byte field are 0x00 (unused).
     assert body[
-        oca_consts.OFF_MANIFEST_HASH + oca_consts.MANIFEST_HASH_DIGEST_SIZE : oca_consts.OFF_MANIFEST_HASH + oca_consts.HASH_FIELD_SIZE
+        oca_consts.OFF_MANIFEST_HASH + hashlib.sha256().digest_size : oca_consts.OFF_MANIFEST_HASH + oca_consts.HASH_FIELD_SIZE
     ] == b"\x00" * 32
 
 

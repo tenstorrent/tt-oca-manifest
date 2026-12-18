@@ -143,13 +143,17 @@ static const char *reason_for(oca_result_t r)
         case OCA_FAIL_DEMOTION_CONTROL:
             return "demotion_control has a reserved bit set";
         case OCA_FAIL_MANIFEST_HASH:
-            return "recomputed SHA-256 does not match the embedded hash";
+            return "recomputed digest does not match the embedded hash";
         case OCA_FAIL_SIGNATURE:
             return "signature verification failed";
         case OCA_FAIL_CALLBACK_UNAVAILABLE:
             return "a required callback or crypto backend is unavailable (a device "
                    "value not supplied on the CLI, or an OpenSSL without the "
                    "manifest's algorithm)";
+        case OCA_FAIL_SIGNATURE_DIGEST_REQUIRED:
+            return "the verifier verifies only from a digest the library hands "
+                   "it, and was handed none: manifest_hash_type is not the hash "
+                   "the classical signature is over";
         case OCA_FAIL_ENCRYPTION_REQUIRES_SECURE_BOOT:
             return "encrypted payload declared, but secure boot is not in force "
                    "for this manifest";
@@ -505,6 +509,7 @@ int main(int argc, char **argv)
      * substituting flags for silicon binds them once, here. */
     cli_hwid_bind(&opt);
     openssl_decrypt_bind(&opt);
+    openssl_verify_bind(&opt);
     g_cli_opt = &opt;
 
     oca_callbacks_t cb;

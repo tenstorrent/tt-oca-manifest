@@ -9,14 +9,16 @@ import subprocess
 import sys
 import textwrap
 
-from cryptography.exceptions import UnsupportedAlgorithm
+from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization, hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, ec, padding
+from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 
 from tt_boot_manifest.utils import load_config, convert_to_int
 from tt_boot_manifest.manifest_signing import *
 from tt_boot_manifest.pack_images_constants import *
-from oca_fixtures import ML_DSA_87_KEY_PATH
+from oca_fixtures import ECC_P256_KEY_PATH, ECC_P384_KEY_PATH, ML_DSA_87_KEY_PATH
+from oca_fixtures import fake_kms
 
 # Repo root, so the -O subprocesses below resolve the installed package the same
 # way the test session does.
@@ -46,8 +48,11 @@ dummy_message_to_sign = b'Hello Tenstorrent. This is is a test message we will s
 # Set these in your environment before running AWS tests:
 #   export AWS_KMS_TEST_ECC_0="your-ecc-key-id"
 #   export AWS_KMS_TEST_RSA_0="your-rsa-key-id"
+# The P-384 tests also need a key of spec ECC_NIST_P384, and skip without it:
+#   export AWS_KMS_TEST_ECC_P384_0="your-p384-key-id"
 AWS_KMS_TEST_ECC_0 = os.environ.get("AWS_KMS_TEST_ECC_0", "")
 AWS_KMS_TEST_RSA_0 = os.environ.get("AWS_KMS_TEST_RSA_0", "")
+AWS_KMS_TEST_ECC_P384_0 = os.environ.get("AWS_KMS_TEST_ECC_P384_0", "")
 
 
 
@@ -104,14 +109,41 @@ def test_check_ec_private_key_invalid():
     rsa_key = rsa.generate_private_key(65537, 2048)
 
     with pytest.raises(AssertionError):
-        check_ec_private_key(rsa_key)
+        check_ec_private_key(rsa_key, ec.SECP256R1)
 
-def test_check_ec_private_key_wrong_curve():
-    # Test with wrong curve
-    wrong_curve_key = ec.generate_private_key(ec.SECP384R1())
+EC_CURVES = [(ec.SECP256R1, ec.SECP384R1), (ec.SECP384R1, ec.SECP256R1)]
+
+@pytest.mark.parametrize("curve, other_curve", EC_CURVES)
+def test_check_ec_private_key_wrong_curve(curve, other_curve):
+    key = ec.generate_private_key(curve())
+
+    check_ec_private_key(key, curve)
+    with pytest.raises(AssertionError):
+        check_ec_private_key(key, other_curve)
+
+@pytest.mark.parametrize("curve, other_curve", EC_CURVES)
+def test_check_ec_public_key_wrong_curve(curve, other_curve):
+    key = ec.generate_private_key(curve()).public_key()
+
+    check_ec_public_key(key, curve)
+    with pytest.raises(AssertionError):
+        check_ec_public_key(key, other_curve)
+
+def test_check_ec_public_key_invalid():
+    rsa_key = rsa.generate_private_key(65537, 2048).public_key()
 
     with pytest.raises(AssertionError):
-        check_ec_private_key(wrong_curve_key)
+        check_ec_public_key(rsa_key, ec.SECP256R1)
+
+def test_the_ec_key_checks_have_no_default_curve():
+    """Each check is told the curve it holds a key to. With a default, a call
+    that forgot the curve would pass a P-256 key where another was meant."""
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    with pytest.raises(TypeError):
+        check_ec_private_key(key)
+    with pytest.raises(TypeError):
+        check_ec_public_key(key.public_key())
 
 ### Local Signing Tests #####
 
@@ -218,6 +250,253 @@ def test_digest_message():
     signing_key.digest_message(dummy_message_to_sign)
     assert len(signing_key.signature_digest) == 32  # SHA256 digest size
     assert signing_key.signature_digest != b''
+
+### ECDSA P-384 Local Signing Tests #####
+
+ECC_P_384 = ManifestSignatureType.ECC_P_384.value
+
+# RFC 6979 appendix A.2.6: the P-384 key, and its signature over "sample" with
+# SHA-384.
+RFC_6979_P384_PRIVATE_KEY = int(
+    "6B9D3DAD2E1B8C1C05B19875B6659F4DE23C3B667BF297BA"
+    "9AA47740787137D896D5724E4C70A825F872C9EA60D2EDF5", 16)
+RFC_6979_P384_PUBLIC_KEY = bytes.fromhex(
+    "EC3A4E415B4E19A4568618029F427FA5DA9A8BC4AE92E02E"
+    "06AAE5286B300C64DEF8F0EA9055866064A254515480BC13"
+    "8015D9B72D7D57244EA8EF9AC0C621896708A59367F9DFB9"
+    "F54CA84B3F1C9DB1288B231C3AE0D4FE7344FD2533264720")
+RFC_6979_P384_SHA384_SAMPLE_SIGNATURE = bytes.fromhex(
+    "94EDBB92A5ECB8AAD4736E56C691916B3F88140666CE9FA7"
+    "3D64C4EA95AD133C81A648152E44ACF96E36DD1E80FABE46"
+    "99EF4AEB15F178CEA1FE40DB2603138F130E740A19624526"
+    "203B6351D0A3A94FA329C145786E679E7B82C71A38628AC8")
+
+
+def _ecdsa_manifest(signature_type, key_file) -> dict:
+    """A signing config for an ECDSA key.
+
+    The BL2 identifier sidesteps the BL1-must-use-RSA rule, which is not what
+    these tests are about."""
+    manifest = load_default_config()['primary']['manifest']
+    manifest.update({
+        'manifest_identifier': 0x324c4254,
+        'signature_type': signature_type,
+        'signing_key_name': 'ecdsa_test_key',
+        'signing_key_file': str(key_file),
+    })
+    return manifest
+
+
+def _ecdsa_signature_valid(public_key, signature: bytes, message: bytes, digest) -> bool:
+    """Whether `signature`, as r || s, is a valid ECDSA signature over `message`
+    hashed with `digest`, checked independently of the signing layer."""
+    half = len(signature) // 2
+    der = encode_dss_signature(int.from_bytes(signature[:half], 'big'),
+                               int.from_bytes(signature[half:], 'big'))
+    try:
+        public_key.verify(der, message, ec.ECDSA(digest()))
+    except InvalidSignature:
+        return False
+    return True
+
+
+def test_prepare_signing_key_local_ecc_p384():
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+    assert isinstance(signing_key, LocalKey)
+    assert signing_key.signature_type == ECC_P_384
+    assert isinstance(signing_key.public_key.curve, ec.SECP384R1)
+    numbers = signing_key.public_key.public_numbers()
+    assert signing_key.public_key_bytes == \
+        numbers.x.to_bytes(48, 'big') + numbers.y.to_bytes(48, 'big')
+
+
+def test_generate_verified_signature_local_ecc_p384():
+    """The signature is r || s, 48 bytes each, over a SHA-384 digest of the
+    message, and checks out independently of the layer that produced it."""
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+    signature = signing_key.generate_verified_signature(dummy_message_to_sign)
+
+    assert len(signature) == 96
+    assert _ecdsa_signature_valid(signing_key.public_key, signature,
+                                  dummy_message_to_sign, hashes.SHA384)
+
+
+def test_ecc_p384_signature_rejects_anything_else():
+    """The same check fails for a tampered message, another key, and SHA-256 in
+    place of SHA-384, so the positive test above is pinned to the digest the
+    format names for this type."""
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+    signature = signing_key.generate_verified_signature(dummy_message_to_sign)
+    public_key = signing_key.public_key
+
+    tampered = bytearray(dummy_message_to_sign)
+    tampered[0] ^= 0x01
+    other_key = ec.generate_private_key(ec.SECP384R1()).public_key()
+
+    assert not _ecdsa_signature_valid(public_key, signature, bytes(tampered), hashes.SHA384)
+    assert not _ecdsa_signature_valid(other_key, signature, dummy_message_to_sign,
+                                      hashes.SHA384)
+    assert not _ecdsa_signature_valid(public_key, signature, dummy_message_to_sign,
+                                      hashes.SHA256)
+
+
+def test_ecc_p384_matches_the_rfc_6979_vector(tmp_path):
+    """Signing the RFC's message with the RFC's key gives the RFC's r and s.
+    That holds the curve, the digest and the deterministic nonce to the
+    standard without a round trip through this code's own verifier."""
+    key = ec.derive_private_key(RFC_6979_P384_PRIVATE_KEY, ec.SECP384R1())
+    key_file = tmp_path / "rfc_6979_p384.pem"
+    key_file.write_bytes(key.private_bytes(serialization.Encoding.PEM,
+                                           serialization.PrivateFormat.TraditionalOpenSSL,
+                                           serialization.NoEncryption()))
+
+    signing_key = prepare_signing_key(_ecdsa_manifest(ECC_P_384, key_file), 1)
+
+    assert signing_key.public_key_bytes == RFC_6979_P384_PUBLIC_KEY
+    assert signing_key.generate_verified_signature(b"sample") == \
+        RFC_6979_P384_SHA384_SAMPLE_SIGNATURE
+
+
+def test_ecc_p384_signs_the_same_message_the_same_way():
+    """Two keys built separately give one signature, so a P-384 manifest is
+    reproducible."""
+    signatures = {
+        bytes(prepare_signing_key(_ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH), 1)
+              .generate_verified_signature(dummy_message_to_sign))
+        for _ in range(2)}
+    assert len(signatures) == 1
+
+
+@pytest.mark.parametrize("signature_type,key_file,expected_curve", [
+    (ManifestSignatureType.ECC_P_256.value, ECC_P384_KEY_PATH, "secp256r1"),
+    (ManifestSignatureType.ECC_P_384.value, ECC_P256_KEY_PATH, "secp384r1"),
+])
+def test_an_ecdsa_type_refuses_a_key_on_another_curve(signature_type, key_file,
+                                                      expected_curve):
+    with pytest.raises(AssertionError, match=f"is not using the {expected_curve}"):
+        prepare_signing_key(_ecdsa_manifest(signature_type, key_file), 1)
+
+
+@pytest.mark.parametrize("key_file", [
+    '$ROOT/tests/signing_keys/rsa_private_key.f4.pem', ML_DSA_87_KEY_PATH])
+def test_ecc_p384_type_refuses_another_algorithms_key(key_file):
+    with pytest.raises(AssertionError, match="not an EC private key"):
+        prepare_signing_key(_ecdsa_manifest(ECC_P_384, key_file), 1)
+
+
+### The aws authority's ECDSA requests, against a stand-in for KMS #####
+
+def _private_key_from(key_file):
+    with open(key_file, "rb") as handle:
+        return serialization.load_pem_private_key(handle.read(), password=None)
+
+
+def _kms_ecdsa_manifest(signature_type) -> dict:
+    manifest = _ecdsa_manifest(signature_type, "")
+    manifest.update({'signing_authority': 'aws', 'signing_key_id': 'stand-in-key-id'})
+    return manifest
+
+
+KMS_ECDSA_TYPES = [
+    pytest.param(ManifestSignatureType.ECC_P_256.value, ECC_P256_KEY_PATH,
+                 "ECDSA_SHA_256", hashes.SHA256, 32, id="p256"),
+    pytest.param(ManifestSignatureType.ECC_P_384.value, ECC_P384_KEY_PATH,
+                 "ECDSA_SHA_384", hashes.SHA384, 48, id="p384"),
+]
+
+
+@pytest.mark.parametrize("signature_type,key_file,algorithm,digest,width", KMS_ECDSA_TYPES)
+def test_the_aws_authority_signs_ecdsa_with_the_types_digest(
+        monkeypatch, signature_type, key_file, algorithm, digest, width):
+    """KMS is sent the type's digest of the message, as a DIGEST, under the
+    algorithm KMS names for the type. Its answer becomes r || s at the curve's
+    width, and verifies independently of both."""
+    kms = fake_kms.install(monkeypatch, _private_key_from(key_file))
+
+    signing_key = prepare_signing_key(_kms_ecdsa_manifest(signature_type), 1)
+    assert isinstance(signing_key, AWSKey)
+    numbers = signing_key.public_key.public_numbers()
+    assert signing_key.public_key_bytes == \
+        numbers.x.to_bytes(width, 'big') + numbers.y.to_bytes(width, 'big')
+
+    signature = signing_key.generate_verified_signature(dummy_message_to_sign)
+
+    hasher = hashes.Hash(digest())
+    hasher.update(dummy_message_to_sign)
+    assert kms.sign_requests == [("DIGEST", algorithm, hasher.finalize())]
+    assert len(signature) == 2 * width
+    assert _ecdsa_signature_valid(signing_key.public_key, signature,
+                                  dummy_message_to_sign, digest)
+
+
+@pytest.mark.parametrize("signature_type,kms_key_file,expected_curve", [
+    (ManifestSignatureType.ECC_P_256.value, ECC_P384_KEY_PATH, "secp256r1"),
+    (ManifestSignatureType.ECC_P_384.value, ECC_P256_KEY_PATH, "secp384r1"),
+])
+def test_the_aws_authority_refuses_a_kms_key_on_another_curve(
+        monkeypatch, signature_type, kms_key_file, expected_curve):
+    """Refused when the key is fetched, before anything is sent to be signed."""
+    kms = fake_kms.install(monkeypatch, _private_key_from(kms_key_file))
+    with pytest.raises(AssertionError, match=f"is not using the {expected_curve}"):
+        prepare_signing_key(_kms_ecdsa_manifest(signature_type), 1)
+    assert kms.sign_requests == []
+
+
+def _kms_key_of_type(signature_type) -> AWSKey:
+    """An AWS key that holds a signature type and nothing else. No KMS is
+    reached: the key is not fetched."""
+    key = AWSKey.__new__(AWSKey)
+    key.signature_type = signature_type
+    return key
+
+
+@pytest.mark.parametrize("signature_type, algorithm", [
+    (ManifestSignatureType.RSA_3072.value, "RSASSA_PKCS1_V1_5_SHA_256"),
+    (ManifestSignatureType.ECC_P_256.value, "ECDSA_SHA_256"),
+    (ManifestSignatureType.ECC_P_384.value, "ECDSA_SHA_384"),
+])
+def test_the_aws_key_names_the_kms_algorithm_of_its_type(signature_type, algorithm):
+    key = _kms_key_of_type(signature_type)
+    key.get_signing_algorithm()
+    assert key.signing_algorithm == algorithm
+
+
+@pytest.mark.parametrize("signature_type", [
+    ManifestSignatureType.ML_DSA_87.value, ManifestSignatureType.NO_SIGNATURE.value, 0x7F])
+def test_the_aws_key_refuses_a_type_kms_cannot_sign(signature_type):
+    """ML-DSA-87 is a supported type with no KMS algorithm; the other two are
+    not signing types. prepare_signing_key() refuses each before it builds the
+    key, and the key refuses again for a caller that builds one itself."""
+    key = _kms_key_of_type(signature_type)
+    with pytest.raises(ValueError,
+                       match=f"Unsupported signing type {signature_type} for AWS KMS signing"):
+        key.get_signing_algorithm()
+    assert not hasattr(key, "signing_algorithm")
+
+
+def test_the_stand_in_kms_refuses_what_kms_refuses():
+    """The tests above lean on the stand-in refusing a wrong algorithm or
+    digest, so that is held here: a stand-in that signed anything would let a
+    wrong request pass."""
+    kms = fake_kms.FakeKms(_private_key_from(ECC_P384_KEY_PATH))
+    sha256, sha384 = b"\x00" * 32, b"\x00" * 48
+
+    kms.sign("id", sha384, "DIGEST", "ECDSA_SHA_384")
+    with pytest.raises(fake_kms.FakeKmsError, match="not valid for a key on secp384r1"):
+        kms.sign("id", sha256, "DIGEST", "ECDSA_SHA_256")
+    with pytest.raises(fake_kms.FakeKmsError, match="expected a 48-byte DIGEST"):
+        kms.sign("id", sha256, "DIGEST", "ECDSA_SHA_384")
+    with pytest.raises(fake_kms.FakeKmsError, match="expected a 48-byte DIGEST"):
+        kms.sign("id", sha384, "RAW", "ECDSA_SHA_384")
+
+
+def test_ecc_p384_refuses_the_reserved_hsm_authority():
+    manifest = _ecdsa_manifest(ECC_P_384, ECC_P384_KEY_PATH)
+    manifest['signing_authority'] = 'hsm'
+    with pytest.raises(SigningError,
+                       match="ECC_P_384 cannot be produced through the 'hsm'"):
+        prepare_signing_key(manifest, 1)
+
 
 ### ML-DSA-87 Local Signing Tests #####
 
@@ -332,6 +611,26 @@ def test_every_supported_signature_type_names_its_authorities():
         assert authorities and set(authorities) <= {"local", "aws", "hsm"}
 
 
+def test_every_supported_signature_type_has_a_scheme():
+    """Each supported type states what it signs with. A type's authorities are
+    read from its scheme: `local` always, and `aws` exactly when the scheme
+    names a KMS algorithm. An ECDSA type's coordinate width is its curve's."""
+    assert set(SIGNATURE_SCHEMES) == set(SIGNING_AUTHORITIES_BY_TYPE)
+    for signature_type, scheme in SIGNATURE_SCHEMES.items():
+        assert SIGNING_AUTHORITIES_BY_TYPE[signature_type] == (
+            ("local", "aws") if scheme.kms_algorithm is not None else ("local",))
+        if scheme.curve is None:
+            assert scheme.coordinate_bytes == 0
+            assert ecdsa_scheme(signature_type) is None
+        else:
+            assert scheme.coordinate_bytes == (scheme.curve().key_size + 7) // 8
+            assert ecdsa_scheme(signature_type) is scheme
+
+
+def test_a_type_with_no_scheme_is_not_ecdsa():
+    assert ecdsa_scheme(ManifestSignatureType.NO_SIGNATURE.value) is None
+
+
 def test_ml_dsa_87_has_no_message_digest():
     """Pure ML-DSA hashes inside the signature scheme; a digest computed here
     would be a pre-hash the format does not use."""
@@ -426,13 +725,13 @@ def test_prepare_signing_key_kms_rsa():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = 1
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_rsa_0"
+    test_manifest['signing_key_name'] = "kms_test_rsa_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_RSA_0
     # Setup KMS RSA Key from updated manifest config
     secure_boot = convert_to_int(test_manifest['boot_arguments']['secure_boot'])
     kms_signing_key = prepare_signing_key(test_manifest, secure_boot)
     assert isinstance(kms_signing_key, AWSKey)
-    assert kms_signing_key.name == 'kms_sep_test_rsa_0'
+    assert kms_signing_key.name == 'kms_test_rsa_0'
     assert kms_signing_key.signature_type == 1
     assert kms_signing_key.signing_authority == 'aws'
     assert kms_signing_key.keyID == AWS_KMS_TEST_RSA_0
@@ -448,7 +747,7 @@ def test_generate_verified_signature_kms_rsa():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = 1
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_rsa_0"
+    test_manifest['signing_key_name'] = "kms_test_rsa_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_RSA_0
     # Setup KMS RSA Key from updated manifest config
     secure_boot = convert_to_int(test_manifest['boot_arguments']['secure_boot'])
@@ -504,14 +803,14 @@ def test_prepare_signing_key_kms_ecc():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = ManifestSignatureType.ECC_P_256.value
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_ecc_0"
+    test_manifest['signing_key_name'] = "kms_test_ecc_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_ECC_0
     # Mark the manifest as being for BL2 to get around ECC signing restrictions
     test_manifest['manifest_identifier'] = 0x324c4254
     # Setup KMS RSA Key from updated manifest config
     secure_boot = convert_to_int(test_manifest['boot_arguments']['secure_boot'])
     kms_signing_key = prepare_signing_key(test_manifest, secure_boot)
-    assert kms_signing_key.name == 'kms_sep_test_ecc_0'
+    assert kms_signing_key.name == 'kms_test_ecc_0'
     assert kms_signing_key.signature_type == ManifestSignatureType.ECC_P_256.value
     assert kms_signing_key.signing_authority == 'aws'
     assert kms_signing_key.keyID == AWS_KMS_TEST_ECC_0
@@ -527,7 +826,7 @@ def test_generate_verified_signature_kms_ecc():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = ManifestSignatureType.ECC_P_256.value
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_ECC_0"
+    test_manifest['signing_key_name'] = "kms_test_ECC_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_ECC_0
     # Mark the manifest as being for BL2 to get around ECC signing restrictions
     test_manifest['manifest_identifier'] = 0x324c4254
@@ -536,6 +835,40 @@ def test_generate_verified_signature_kms_ecc():
     kms_signing_key = prepare_signing_key(test_manifest, secure_boot)
     signature = kms_signing_key.generate_verified_signature(dummy_message_to_sign)
     assert len(signature) == 64
+
+
+def _kms_p384_manifest() -> dict:
+    """A signing config for the live KMS P-384 test key. Skips without one."""
+    if not AWS_KMS_TEST_ECC_P384_0:
+        pytest.skip("Missing required environment variable: AWS_KMS_TEST_ECC_P384_0\n"
+                    "Set it to the id of a KMS key of spec ECC_NIST_P384.")
+    manifest = _ecdsa_manifest(ManifestSignatureType.ECC_P_384.value, "")
+    manifest.update({'signing_authority': 'aws',
+                     'signing_key_name': 'kms_test_ecc_p384_0',
+                     'signing_key_id': AWS_KMS_TEST_ECC_P384_0})
+    return manifest
+
+
+@pytest.mark.aws
+def test_prepare_signing_key_kms_ecc_p384():
+    kms_signing_key = prepare_signing_key(_kms_p384_manifest(), 1)
+    assert isinstance(kms_signing_key, AWSKey)
+    assert kms_signing_key.signature_type == ManifestSignatureType.ECC_P_384.value
+    assert kms_signing_key.keyID == AWS_KMS_TEST_ECC_P384_0
+    assert len(kms_signing_key.public_key_bytes) == 96
+
+
+@pytest.mark.aws
+def test_generate_verified_signature_kms_ecc_p384():
+    """KMS's own verify passes inside generate_verified_signature(); the check
+    after it is independent of KMS."""
+    kms_signing_key = prepare_signing_key(_kms_p384_manifest(), 1)
+    signature = kms_signing_key.generate_verified_signature(dummy_message_to_sign)
+    assert len(signature) == 96
+    assert _ecdsa_signature_valid(kms_signing_key.public_key, signature,
+                                  dummy_message_to_sign, hashes.SHA384)
+    assert not _ecdsa_signature_valid(kms_signing_key.public_key, signature,
+                                      dummy_message_to_sign, hashes.SHA256)
 
 
 ### HSM Signing Tests ###

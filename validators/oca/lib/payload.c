@@ -264,7 +264,10 @@ static oca_result_t compare_padded_digest(const uint8_t *field, const uint8_t *d
  *                     caller compares.
  * @param[in]  msg     Bytes to digest.
  * @param[in]  len     Length of @p msg.
- * @param[out] digest  Receives @p size bytes.
+ * @param[out] digest  Receives @p size bytes. Marked unwritten first, so a
+ *                     callback that reports success without writing leaves
+ *                     that mark to be compared, and not the digest computed
+ *                     into the buffer before.
  * @retval OCA_OK                         Digest written.
  * @retval OCA_FAIL_CALLBACK_UNAVAILABLE  The callback is unwired or could not
  *                                        compute the digest, or @p size does
@@ -277,6 +280,7 @@ static oca_result_t payload_digest(const oca_callbacks_t *cb,
                                    const uint8_t *msg, size_t len,
                                    uint8_t digest[OCA_HASH_MAX_DIGEST_SIZE])
 {
+    oca_digest_mark_unwritten(digest, OCA_HASH_MAX_DIGEST_SIZE);
     if (size == 0u || size > OCA_HASH_MAX_DIGEST_SIZE) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }

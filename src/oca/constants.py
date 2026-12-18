@@ -22,9 +22,11 @@ Field-level decoders under `validators/oca/lib/` may also need
 updates if the field is constraint-bearing.
 """
 
+import hashlib
 from collections import namedtuple
 from enum import Enum
 
+from ..manifest_signing import SIGNATURE_SCHEMES
 from ..pack_images_constants import ManifestSignatureType
 
 
@@ -102,11 +104,10 @@ MANIFEST_IDENTIFIER_MAX_TEXT = 8
 PUBLIC_KEY_CLASSIC_SIZE = 532
 SIGNATURE_CLASSIC_SIZE = 512
 
-# Hash field size: 64 bytes total. The configured manifest_hash_type's digest
-# occupies the leading bytes (32 for SHA-256, the only type the packer emits); the
-# remainder is 0x00 padding.
+# Hash field size: 64 bytes total. The digest of the field's hash type occupies
+# the leading bytes, 32 for SHA2-256 and 48 for SHA2-384; the remainder is 0x00
+# padding. hash_digest_size() gives the length for a type.
 HASH_FIELD_SIZE = 64
-MANIFEST_HASH_DIGEST_SIZE = 32
 
 # Payload encryption. Supported modes: AES-128-CBC (encryption_type 0x01) and
 # AES-256-CBC (0x02). For BOTH modes the key is derived via NIST SP 800-108r1
@@ -332,11 +333,35 @@ class OcaClassicSignatureType(Enum):
     unsupported values are rejected at config-load time."""
     RSA_3072_PKCS1V15_SHA256 = 0x01
     ECDSA_P256_SHA256 = 0x05
+    ECDSA_P384_SHA384 = 0x06
 
 
 class OcaClassicHashType(Enum):
-    """OCA `*_hash_type` byte values; the packer supports SHA2-256 only."""
+    """OCA `*_hash_type` byte values the packer writes."""
     SHA2_256 = 0x01
+    SHA2_384 = 0x02
+
+
+# The `*_hash_type` values the format defines, SHA2-256 to SHAKE256-512. It
+# reserves every other value.
+FORMAT_HASH_TYPES = range(0x01, 0x09)
+
+
+# The hashlib constructor for each hash type the packer writes.
+HASH_CONSTRUCTORS = {
+    OcaClassicHashType.SHA2_256.value: hashlib.sha256,
+    OcaClassicHashType.SHA2_384.value: hashlib.sha384,
+}
+
+
+def hash_digest(hash_type: int, data: bytes) -> bytes:
+    """The digest of `data` under one of the hash types the packer writes."""
+    return HASH_CONSTRUCTORS[hash_type](data).digest()
+
+
+def hash_digest_size(hash_type: int) -> int:
+    """The digest length, in bytes, of one of the hash types the packer writes."""
+    return HASH_CONSTRUCTORS[hash_type]().digest_size
 
 
 class OcaClassicSignatureEncoding(Enum):
@@ -410,6 +435,7 @@ CLASSIC_DER_PUBLIC_KEY_TYPES = frozenset({
 })
 CLASSIC_DER_SIGNATURE_TYPES = frozenset({
     OcaClassicSignatureType.ECDSA_P256_SHA256.value,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value,
 })
 
 # Raw (0x02) lengths are fixed by the algorithm, and the size field carries them
@@ -419,6 +445,7 @@ CLASSIC_DER_SIGNATURE_TYPES = frozenset({
 RSA_3072_MODULUS_BYTES = 384
 RSA_PUBLIC_EXPONENT_BYTES = 4
 EC_P256_COORD_BYTES = 32
+EC_P384_COORD_BYTES = 48
 SEC1_UNCOMPRESSED_PREFIX = 0x04
 
 CLASSIC_RAW_PUBLIC_KEY_LENGTHS = {
@@ -426,24 +453,30 @@ CLASSIC_RAW_PUBLIC_KEY_LENGTHS = {
         RSA_3072_MODULUS_BYTES + RSA_PUBLIC_EXPONENT_BYTES,      # 388
     OcaClassicSignatureType.ECDSA_P256_SHA256.value:
         1 + (2 * EC_P256_COORD_BYTES),                           # 65
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value:
+        1 + (2 * EC_P384_COORD_BYTES),                           # 97
 }
 CLASSIC_RAW_SIGNATURE_LENGTHS = {
     OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value:
         RSA_3072_MODULUS_BYTES,                                  # 384
     OcaClassicSignatureType.ECDSA_P256_SHA256.value:
         2 * EC_P256_COORD_BYTES,                                 # 64
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value:
+        2 * EC_P384_COORD_BYTES,                                 # 96
 }
 
 # DER ECDSA signatures are the one place the size field is a MAXIMUM rather than
 # an exact count. Every `*_size_*` field lies inside the region its companion
 # signature covers, so its value has to be fixed before the signature exists —
-# yet a DER ECDSA-Sig-Value is 70-72 bytes depending on the leading-zero and
-# high-bit handling of r and s, and deterministic signing (RFC 6979) offers no
-# sign-measure-re-sign loop that converges. The field therefore carries the
-# algorithm's maximum DER length, the DER length octets self-describe the actual
-# size within it, and the bytes between the two are 0x00.
+# yet a DER ECDSA-Sig-Value is 70-72 bytes for P-256, and 102-104 for P-384,
+# depending on the leading-zero and high-bit handling of r and s, and
+# deterministic signing (RFC 6979) offers no sign-measure-re-sign loop that
+# converges. The field therefore carries the algorithm's maximum DER length, the
+# DER length octets self-describe the actual size within it, and the bytes
+# between the two are 0x00.
 CLASSIC_DER_SIGNATURE_MAX_LENGTHS = {
     OcaClassicSignatureType.ECDSA_P256_SHA256.value: 72,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value: 104,
 }
 
 
@@ -464,13 +497,28 @@ class OcaPqcSignatureType(Enum):
 # and the authorities each type signs through are the signing layer's
 # SIGNING_AUTHORITIES_BY_TYPE entry for its signing type. The OCA codes are not
 # the signing layer's: OCA RSA (0x01) happens to equal its value, but OCA ECDSA
-# (0x05) does not.
+# (0x05, 0x06) does not.
 CLASSIC_SIGNING_TYPES = {
     OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value: ManifestSignatureType.RSA_3072.value,
     OcaClassicSignatureType.ECDSA_P256_SHA256.value: ManifestSignatureType.ECC_P_256.value,
+    OcaClassicSignatureType.ECDSA_P384_SHA384.value: ManifestSignatureType.ECC_P_384.value,
 }
 PQC_SIGNING_TYPES = {
     OcaPqcSignatureType.ML_DSA_87.value: ManifestSignatureType.ML_DSA_87.value,
+}
+
+# The hash type the packer writes for each hash algorithm, by the name hashlib
+# and the signing layer's `cryptography` hashes both give it.
+HASH_TYPES_BY_NAME = {constructor().name: hash_type
+                      for hash_type, constructor in HASH_CONSTRUCTORS.items()}
+
+# The hash each classical signature type signs a digest of, read from the
+# signing layer's scheme for the type. manifest_hash is a digest of the same
+# bytes, the signed region, and the packer writes it with this hash, so a
+# consumer hashes the manifest once.
+CLASSIC_SIGNATURE_HASH_TYPES = {
+    oca_type: HASH_TYPES_BY_NAME[SIGNATURE_SCHEMES[signing_type].hash_algorithm.name]
+    for oca_type, signing_type in CLASSIC_SIGNING_TYPES.items()
 }
 
 
@@ -525,7 +573,7 @@ DEFERRED_FEATURE_NAMES = frozenset({
     "Verifier-key entry",
     "Co-signer entries",
     "Unsupported signature algorithm",
-    "Hash algorithms beyond SHA-256",
+    "Hash algorithms beyond SHA2-256 and SHA2-384",
     "HSM signing authority",
     "AWS signing authority for ML-DSA",
     "integrator-defined encoding",

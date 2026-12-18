@@ -344,6 +344,7 @@ def validate_and_normalize_oca_classic(config: Dict[str, Any]) -> Dict[str, Any]
         _require(config, "signature_type", "the classical signature class")
         _require(config, "signing_authority", "the classical signature class")
     _normalize_pqc_signing(config, out, sb, sb_pqc, manifest_format)
+    _normalize_hash_types(config, out, sb_classic)
 
     # public_key_select_classic — 16-byte (128-bit) bitmask. Required when the
     # classical class is enforced (≥ 1 bit must be set; otherwise no key is
@@ -615,7 +616,7 @@ def reject_deferred_features(config: Dict[str, Any]) -> None:
       - Payload encryption fields
       - Verifier-key entry fields
       - Co-signer entries
-      - Hash algorithms outside {0x01} (SHA-256)
+      - Hash algorithms outside {0x01, 0x02} (SHA2-256, SHA2-384)
 
     Designed to run BEFORE validate_and_normalize_oca_classic so deferred
     features fail fast with their *named feature* rather than a downstream
@@ -715,16 +716,93 @@ def reject_deferred_features(config: Dict[str, Any]) -> None:
             deferred_feature="Co-signer entries",
         )
 
-    # Hash algorithms.
+    # Hash algorithms. A hash the format defines and the packer does not write
+    # is a deferred feature. Any other value is one the format reserves.
+    written = _written_hash_names()
     for fname in ("manifest_hash_type", "payload_hash_type"):
         v = config.get(fname)
-        if v is not None and int(v) != oca_consts.OcaClassicHashType.SHA2_256.value:
+        if v is None or int(v) in written:
+            continue
+        if int(v) in oca_consts.FORMAT_HASH_TYPES:
             raise OcaConfigError(
-                f"OCA feature deferred to future pass: Hash algorithms beyond SHA-256 "
-                f"(field {fname})",
+                f"OCA feature deferred to future pass: Hash algorithms beyond SHA2-256 "
+                f"and SHA2-384 (field {fname})",
                 field_name=fname,
-                deferred_feature="Hash algorithms beyond SHA-256",
+                deferred_feature="Hash algorithms beyond SHA2-256 and SHA2-384",
             )
+        defined = oca_consts.FORMAT_HASH_TYPES
+        writes = " and ".join(f"{value:#04x} ({name})" for value, name in sorted(written.items()))
+        raise OcaConfigError(
+            f"{fname} {int(v):#04x} is not a hash type: the format defines "
+            f"{defined[0]:#04x} to {defined[-1]:#04x} and reserves every other value. "
+            f"The packer writes {writes}",
+            field_name=fname,
+        )
+
+
+def _written_hash_names() -> Dict[int, str]:
+    """The name of each hash type the packer writes, by its value."""
+    return {hash_type.value: hash_type.name.replace("_", "-", 1)
+            for hash_type in oca_consts.OcaClassicHashType}
+
+
+def _normalize_hash_types(config: Dict[str, Any], out: Dict[str, Any],
+                          sb_classic: int) -> None:
+    """Resolve manifest_hash_type and payload_hash_type.
+
+    A classical signature is over a digest of the signed region, and
+    manifest_hash is a digest of the same bytes. The packer writes both with
+    one hash, so a consumer hashes the manifest once and needs one hash for
+    it. The format lets the two differ; this tooling does not write that.
+    The payload's hashes take the manifest's hash for the same reason.
+
+    With a classical signature the manifest's hash is the one the signature
+    type names, and is the default. Without one it defaults to SHA2-256.
+    """
+    names = _written_hash_names()
+    stated_manifest = config.get("manifest_hash_type")
+    stated_payload = config.get("payload_hash_type")
+
+    signed_with = None
+    if sb_classic:
+        signature_type = int(config["signature_type"])
+        signed_with = oca_consts.CLASSIC_SIGNATURE_HASH_TYPES.get(signature_type)
+        if signed_with is None:
+            signs = ", ".join(f"{value:#04x}" for value in
+                              sorted(oca_consts.CLASSIC_SIGNATURE_HASH_TYPES))
+            raise OcaConfigError(
+                f"signature_type {signature_type:#04x} is not a classical signature type "
+                f"the packer signs with; it signs with {signs}",
+                field_name="signature_type",
+            )
+
+    if stated_manifest is None:
+        manifest_hash_type = (signed_with if signed_with is not None
+                              else oca_consts.OcaClassicHashType.SHA2_256.value)
+    else:
+        manifest_hash_type = int(stated_manifest)
+        if signed_with is not None and manifest_hash_type != signed_with:
+            raise OcaConfigError(
+                f"manifest_hash_type {manifest_hash_type:#04x} ({names[manifest_hash_type]}) "
+                f"does not match signature_type {signature_type:#04x}, which signs a "
+                f"{names[signed_with]} digest; the packer writes one hash for both. "
+                f"Remove manifest_hash_type, or set it to {signed_with:#04x}",
+                field_name="manifest_hash_type",
+            )
+
+    payload_hash_type = (manifest_hash_type if stated_payload is None
+                         else int(stated_payload))
+    if payload_hash_type != manifest_hash_type:
+        raise OcaConfigError(
+            f"payload_hash_type {payload_hash_type:#04x} ({names[payload_hash_type]}) "
+            f"differs from manifest_hash_type {manifest_hash_type:#04x} "
+            f"({names[manifest_hash_type]}); the packer writes one hash for a bundle. "
+            f"Remove payload_hash_type, or set it to {manifest_hash_type:#04x}",
+            field_name="payload_hash_type",
+        )
+
+    out["manifest_hash_type"] = manifest_hash_type
+    out["payload_hash_type"] = payload_hash_type
 
 
 def _truthy(config: Dict[str, Any], key: str) -> bool:

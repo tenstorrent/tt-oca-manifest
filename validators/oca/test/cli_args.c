@@ -259,13 +259,19 @@ void cli_print_help(void)
         "                              memory; what a constrained ROM does)\n"
         "  --trust-any-root-key        authorize whatever ROOT key the manifest\n"
         "                              carries (structural checks only)\n"
+        "  --verify-from-digest-only   verify a classical signature only from\n"
+        "                              the digest the library hands over, and\n"
+        "                              never hash the signed region again; a\n"
+        "                              manifest whose manifest_hash_type is not\n"
+        "                              the hash its signature is over then\n"
+        "                              fails SIGNATURE_DIGEST_REQUIRED\n"
         "  --root-key-digest [<slot>:]HEX64\n"
         "                              authorize only a classical key whose\n"
         "                              public_key_size bytes, as encoded, have\n"
         "                              this SHA-256, held for select slot <slot>\n"
         "                              (default 0): raw RSA-3072 (modulus and\n"
         "                              exponent), PKCS#1 DER RSA-3072, or a raw\n"
-        "                              P-256 point\n"
+        "                              P-256 or P-384 point\n"
         "  --root-key-digest-pqc [<slot>:]HEX64\n"
         "                              the same for a raw PQC key\n"
         "  --revoked-root-keys HEX     report this 128-bit bitmap as the device's\n"
@@ -328,7 +334,7 @@ enum {
     LO_PAYLOAD_SECRET, LO_PAYLOAD_SECRET_FILE, LO_PAYLOAD_OUT,
     LO_LIST_IMAGES, LO_DECRYPT_IN_PLACE, LO_SECURE_BOOT_DISABLED,
     LO_SECURE_BOOT_ACTIVE,
-    LO_TRUST_ANY_ROOT_KEY,
+    LO_TRUST_ANY_ROOT_KEY, LO_VERIFY_FROM_DIGEST_ONLY,
     LO_ROOT_KEY_DIGEST, LO_ROOT_KEY_DIGEST_PQC,
     LO_REVOKED_ROOT_KEYS, LO_REVOKED_ROOT_KEYS_PQC,
     LO_SIGNATURE_COHORT_ENFORCE, LO_SIGNATURE_CLASS_REVOKE,
@@ -353,6 +359,7 @@ static struct option long_opts[] = {
     {"secure-boot-disabled", no_argument,   NULL, LO_SECURE_BOOT_DISABLED},
     {"secure-boot-active",   no_argument,   NULL, LO_SECURE_BOOT_ACTIVE},
     {"trust-any-root-key",   no_argument,       NULL, LO_TRUST_ANY_ROOT_KEY},
+    {"verify-from-digest-only", no_argument,    NULL, LO_VERIFY_FROM_DIGEST_ONLY},
     {"root-key-digest",      required_argument, NULL, LO_ROOT_KEY_DIGEST},
     {"root-key-digest-pqc",  required_argument, NULL, LO_ROOT_KEY_DIGEST_PQC},
     {"revoked-root-keys",    required_argument, NULL, LO_REVOKED_ROOT_KEYS},
@@ -484,6 +491,9 @@ int cli_parse_args(int argc, char **argv, cli_options_t *opt)
                 break;
             case LO_TRUST_ANY_ROOT_KEY:
                 opt->trust_any_root_key = true;
+                break;
+            case LO_VERIFY_FROM_DIGEST_ONLY:
+                opt->verify_from_digest_only = true;
                 break;
             case LO_ROOT_KEY_DIGEST: {
                 const char *hex = split_anchor_slot(optarg, &opt->root_key_slot);

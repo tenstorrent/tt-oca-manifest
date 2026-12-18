@@ -69,11 +69,22 @@ static inline uint64_t oca_le_u64(const uint8_t *p)
 }
 
 #if !OCA_CFG_SECURE_BOOT_DISABLED
-/** @brief One signature class's signature and public key, as checked. */
-typedef struct oca_class_blobs {
+/**
+ * @brief One signature class's signing description, as checked.
+ *
+ * The signature, the public key, and the hash and size of the digest the
+ * class's algorithm signs. The signature check hands the verifier the
+ * manifest's digest only when it is of that hash.
+ */
+typedef struct oca_class_description {
     oca_crypto_blob_t signature;   /**< The class's signature field. */
     oca_crypto_blob_t public_key;  /**< The class's public key field. */
-} oca_class_blobs_t;
+    oca_hash_type_t   digest_type; /**< The hash the class's algorithm signs a
+                                        digest of; 0 when it signs the message
+                                        itself. */
+    size_t            digest_size; /**< That digest's length in bytes; 0 when
+                                        the algorithm signs the message itself. */
+} oca_class_description_t;
 
 /**
  * @brief Hold one signature class's signing description to this build.
@@ -88,14 +99,15 @@ typedef struct oca_class_blobs {
  * holds by then.
  *
  * @p out is emptied before anything is read and filled only on OCA_OK: no
- * bytes, no length and no algorithm. A single fault that skips a caller's
- * refusal therefore hands a callback empty blobs, never fields nothing
+ * bytes, no length, no algorithm and no digest. A single fault that skips a
+ * caller's refusal therefore hands a callback empty blobs, never fields nothing
  * checked.
  *
  * @param[in]  body  Whole variant body.
  * @param[in]  algo  Which class's description to check.
- * @param[out] out   Receives the class's signature and public key blobs on
- *                   OCA_OK, and empty blobs otherwise. Required.
+ * @param[out] out   Receives the class's signature and public key blobs and
+ *                   the digest its algorithm signs on OCA_OK, and empty blobs
+ *                   and no digest otherwise. Required.
  * @retval OCA_OK                            The description is consistent.
  * @retval OCA_FAIL_MAGIC                    The body names no known variant.
  * @retval OCA_FAIL_UNSUPPORTED_VARIANT      The body's variant is compiled out.
@@ -112,7 +124,7 @@ typedef struct oca_class_blobs {
  */
 oca_result_t oca_check_class_description(const uint8_t *body,
                                          oca_key_algorithm_t algo,
-                                         oca_class_blobs_t *out);
+                                         oca_class_description_t *out);
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 #endif /* OCA_PARSER_H */

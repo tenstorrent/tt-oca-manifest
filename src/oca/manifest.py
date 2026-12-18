@@ -14,7 +14,7 @@ Build sequence (offsets parameterized by the variant descriptor):
      → bytes [0, variant.signed_region_end) (the signed region, ending in the
        variant trailer).
   2. compute_manifest_hash(signed_region, variant=...) → 64-byte field
-     (digest + zero pad; SHA-256, per manifest_hash_type).
+     (digest + zero pad; the hash manifest_hash_type names).
   3. build_unsigned_tail(signed_region, manifest_hash, payload_offset, variant=...)
      → bytes [variant.signed_region_end, variant.body_size).
   4. Concatenate → variant.body_size body, asserted at assembly time.
@@ -28,7 +28,6 @@ signed-region layout is identical either way.
 
 from __future__ import annotations
 
-import hashlib
 import struct
 from typing import Any, Dict
 
@@ -213,7 +212,7 @@ def build_signed_region(
     # --- 2058:2059 encryption_type / 2059:2067 reserved / 2067:2068 manifest_hash_type ---
     out += struct.pack("B", enc.get("type", 0))     # encryption_type (0x01=AES-128-CBC, 0x02=AES-256-CBC)
     out += b"\x00" * oca_consts.LEN_RESERVED_13
-    out += struct.pack("B", oca_consts.OcaClassicHashType.SHA2_256.value)
+    out += struct.pack("B", normalized["manifest_hash_type"])
     out += b"\x00" * oca_consts.LEN_RESERVED_14
     _expect_offset(out, oca_consts.OFF_SIGNATURE_COHORT_ENFORCE, "signature_cohort_enforce")
 
@@ -284,7 +283,7 @@ def build_signed_region(
 
     # --- 2911:2919 payload_hashed_length / 2919:2920 payload_hash_type / 2920:2952 reserved ---
     out += struct.pack("<Q", payload_hashed_length) # TOC byte count (cleartext) / full ciphertext length (encrypted)
-    out += struct.pack("B", oca_consts.OcaClassicHashType.SHA2_256.value)
+    out += struct.pack("B", normalized["payload_hash_type"])
     out += b"\x00" * oca_consts.LEN_RESERVED_19
     _expect_offset(out, oca_consts.OFF_TIMESTAMP, "timestamp")
 
@@ -430,16 +429,16 @@ def build_unsigned_tail(
 def compute_manifest_hash(
     signed_region: bytes,
     variant: "oca_consts.OcaVariant" = oca_consts.CLASSIC_VARIANT,
+    hash_type: int = oca_consts.OcaClassicHashType.SHA2_256.value,
 ) -> bytes:
     """Return the 64-byte manifest_hash field: the signed-region digest at
-    offset 0, zero-padded to 64 bytes. The packer emits a SHA-256 digest
-    (manifest_hash_type = 0x01); the field width accommodates other digest
-    types the format permits."""
+    offset 0, zero-padded to 64 bytes. `hash_type` is the manifest's
+    manifest_hash_type."""
     if len(signed_region) != variant.signed_region_end:
         raise ValueError(
             f"signed_region must be exactly {variant.signed_region_end} bytes; got {len(signed_region)}"
         )
-    digest = hashlib.sha256(signed_region).digest()
+    digest = oca_consts.hash_digest(hash_type, signed_region)
     return digest.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
 
 
