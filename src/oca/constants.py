@@ -26,6 +26,7 @@ import hashlib
 from collections import namedtuple
 from enum import Enum
 
+from ..manifest_signing import SIGNATURE_SCHEMES
 from ..pack_images_constants import ManifestSignatureType
 
 
@@ -341,6 +342,11 @@ class OcaClassicHashType(Enum):
     SHA2_384 = 0x02
 
 
+# The `*_hash_type` values the format defines, SHA2-256 to SHAKE256-512. It
+# reserves every other value.
+FORMAT_HASH_TYPES = range(0x01, 0x09)
+
+
 # The hashlib constructor for each hash type the packer writes.
 HASH_CONSTRUCTORS = {
     OcaClassicHashType.SHA2_256.value: hashlib.sha256,
@@ -501,13 +507,18 @@ PQC_SIGNING_TYPES = {
     OcaPqcSignatureType.ML_DSA_87.value: ManifestSignatureType.ML_DSA_87.value,
 }
 
-# The hash each classical signature type signs a digest of. manifest_hash is a
-# digest of the same bytes, the signed region, and the packer writes it with
-# this hash, so a consumer hashes the manifest once.
+# The hash type the packer writes for each hash algorithm, by the name hashlib
+# and the signing layer's `cryptography` hashes both give it.
+HASH_TYPES_BY_NAME = {constructor().name: hash_type
+                      for hash_type, constructor in HASH_CONSTRUCTORS.items()}
+
+# The hash each classical signature type signs a digest of, read from the
+# signing layer's scheme for the type. manifest_hash is a digest of the same
+# bytes, the signed region, and the packer writes it with this hash, so a
+# consumer hashes the manifest once.
 CLASSIC_SIGNATURE_HASH_TYPES = {
-    OcaClassicSignatureType.RSA_3072_PKCS1V15_SHA256.value: OcaClassicHashType.SHA2_256.value,
-    OcaClassicSignatureType.ECDSA_P256_SHA256.value: OcaClassicHashType.SHA2_256.value,
-    OcaClassicSignatureType.ECDSA_P384_SHA384.value: OcaClassicHashType.SHA2_384.value,
+    oca_type: HASH_TYPES_BY_NAME[SIGNATURE_SCHEMES[signing_type].hash_algorithm.name]
+    for oca_type, signing_type in CLASSIC_SIGNING_TYPES.items()
 }
 
 

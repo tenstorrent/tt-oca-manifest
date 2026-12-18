@@ -65,8 +65,9 @@ static oca_result_t authorize_key_by_class(const uint8_t *body,
                                         const oca_callbacks_t *cb,
                                         oca_key_algorithm_t algo)
 {
-    oca_class_blobs_t blobs;
-    oca_result_t described = oca_check_class_description(body, algo, &blobs);
+    oca_class_description_t description;
+    oca_result_t described =
+        oca_check_class_description(body, algo, &description);
     if (described != OCA_OK) {
         return described;
     }
@@ -86,7 +87,8 @@ static oca_result_t authorize_key_by_class(const uint8_t *body,
         return OCA_FAIL_ROOT_KEY_UNAUTHORIZED;
     }
 
-    oca_result_t r = cb->is_key_authorized(&blobs.public_key, body + off_select);
+    oca_result_t r = cb->is_key_authorized(&description.public_key,
+                                           body + off_select);
     if (r == OCA_OK || r == OCA_FAIL_CALLBACK_UNAVAILABLE) {
         return r;
     }

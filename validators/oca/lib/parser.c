@@ -276,7 +276,7 @@ static void empty_blob(oca_crypto_blob_t *blob)
 }
 
 /** @brief Where one signature class keeps its signing description. */
-typedef struct class_description {
+typedef struct class_fields {
     oca_key_algorithm_t family;      /**< Which class's algorithm table applies. */
     size_t off_type;                 /**< signature_type_* */
     size_t off_signature_encoding;   /**< signature_encoding_* */
@@ -287,7 +287,7 @@ typedef struct class_description {
     size_t len_signature;            /**< Its width. */
     size_t off_public_key;           /**< The public key field. */
     size_t len_public_key;           /**< Its width. */
-} class_description_t;
+} class_fields_t;
 
 /**
  * @brief Validate one enforced class's signing description.
@@ -298,8 +298,8 @@ typedef struct class_description {
  *
  * @param[in]  body  Whole variant body.
  * @param[in]  d     Where the class's fields are.
- * @param[out] out   Receives the blobs built from the values checked, on
- *                   OCA_OK only; the caller has emptied it.
+ * @param[out] out   Receives the description built from the values checked,
+ *                   on OCA_OK only; the caller has emptied it.
  * @retval OCA_OK                          The description is consistent.
  * @retval OCA_FAIL_ALGORITHM_NOT_ENABLED  The algorithm, an integrator
  *                                         encoding, or a DER encoding it uses
@@ -311,8 +311,8 @@ typedef struct class_description {
  * @return The first failing step's result, always one of the codes above.
  */
 static oca_result_t check_class_description(const uint8_t *body,
-                                             const class_description_t *d,
-                                             oca_class_blobs_t *out)
+                                             const class_fields_t *d,
+                                             oca_class_description_t *out)
 {
     oca_result_t status;
     const oca_primitive_type_t type = body[d->off_type];
@@ -382,7 +382,7 @@ static oca_result_t check_class_description(const uint8_t *body,
 
 oca_result_t oca_check_class_description(const uint8_t *body,
                                          oca_key_algorithm_t algo,
-                                         oca_class_blobs_t *out)
+                                         oca_class_description_t *out)
 {
     empty_blob(&out->signature);
     empty_blob(&out->public_key);
@@ -398,7 +398,7 @@ oca_result_t oca_check_class_description(const uint8_t *body,
         if (v->len_pqc_signature == 0u) {
             return OCA_FAIL_SIGNATURE_CLASS_CONTROL;
         }
-        const class_description_t pqc = {
+        const class_fields_t pqc = {
             .family                  = OCA_KEY_ALGO_PQC,
             .off_type                = OCA_PQC_OFF_SIGNATURE_TYPE,
             .off_signature_encoding  = OCA_PQC_OFF_SIGNATURE_ENCODING,
@@ -414,7 +414,7 @@ oca_result_t oca_check_class_description(const uint8_t *body,
     }
     /* signature_classic is the one variant-positioned field here, so its
      * offset comes from the descriptor. */
-    const class_description_t classical = {
+    const class_fields_t classical = {
         .family                  = OCA_KEY_ALGO_CLASSIC,
         .off_type                = OCA_OFF_SIGNATURE_TYPE,
         .off_signature_encoding  = OCA_OFF_SIGNATURE_ENCODING,
@@ -466,11 +466,13 @@ oca_result_t oca_check_signing_description(const uint8_t *body,
     }
 
     /* Skipped only on an exact OCA_SECURE_FALSE, so a corrupted
-     * enforcement word runs a class's check rather than skipping it. The blobs
-     * are unused here: each check that hands them to a callback builds its own. */
-    oca_class_blobs_t blobs;
+     * enforcement word runs a class's check rather than skipping it. The
+     * description is unused here: each check that hands one to a callback
+     * builds its own. */
+    oca_class_description_t description;
     if (ctx->secure_boot_enforce_classic != OCA_SECURE_FALSE) {
-        status = oca_check_class_description(body, OCA_KEY_ALGO_CLASSIC, &blobs);
+        status = oca_check_class_description(body, OCA_KEY_ALGO_CLASSIC,
+                                             &description);
         if (status != OCA_OK) {
             return status;
         }
@@ -482,7 +484,7 @@ oca_result_t oca_check_signing_description(const uint8_t *body,
         if (ctx->manifest_is_pqc != OCA_SECURE_TRUE) {
             return OCA_FAIL_SIGNATURE_CLASS_CONTROL;
         }
-        status = oca_check_class_description(body, OCA_KEY_ALGO_PQC, &blobs);
+        status = oca_check_class_description(body, OCA_KEY_ALGO_PQC, &description);
         if (status != OCA_OK) {
             return status;
         }

@@ -16,19 +16,6 @@ from .key_hygiene import reject_committed_test_key
 
 logger = logging.getLogger(__name__)
 
-# The signing authorities that can currently produce each supported signature
-# type. `hsm` is a reserved slot with no implementation, so no type lists it.
-SIGNING_AUTHORITIES_BY_TYPE = {
-    ManifestSignatureType.RSA_3072.value: ("local", "aws"),
-    ManifestSignatureType.ECC_P_256.value: ("local", "aws"),
-    ManifestSignatureType.ECC_P_384.value: ("local", "aws"),
-    ManifestSignatureType.ML_DSA_87.value: ("local",),
-}
-
-# The signature types a secure-boot signing key may be built for.
-SUPPORTED_SIGNATURE_TYPES = tuple(SIGNING_AUTHORITIES_BY_TYPE)
-
-
 @dataclass(frozen=True)
 class SignatureScheme:
     """What one signature type signs with: its digest, its KMS algorithm name,
@@ -37,8 +24,8 @@ class SignatureScheme:
     # The digest the scheme signs. None when the scheme hashes the message
     # itself, as pure ML-DSA does.
     hash_algorithm: type | None
-    # The name AWS KMS gives the scheme. None for a type that does not sign
-    # through `aws`.
+    # The name AWS KMS gives the scheme. None for a type KMS cannot sign, which
+    # then has no `aws` authority.
     kms_algorithm: str | None = None
     # ECDSA only: the curve, and the width of one coordinate of a point on it,
     # which is also the width of r and of s.
@@ -57,6 +44,18 @@ SIGNATURE_SCHEMES = {
         curve=ec.SECP384R1, coordinate_bytes=EC_384_KEY_SZ_BYTES),
     ManifestSignatureType.ML_DSA_87.value: SignatureScheme(hash_algorithm=None),
 }
+
+# The signing authorities that can currently produce each supported signature
+# type: `local` for every type, and `aws` for each type its scheme names a KMS
+# algorithm for. `hsm` is a reserved slot with no implementation, so no type
+# lists it.
+SIGNING_AUTHORITIES_BY_TYPE = {
+    signature_type: ("local", "aws") if scheme.kms_algorithm is not None else ("local",)
+    for signature_type, scheme in SIGNATURE_SCHEMES.items()
+}
+
+# The signature types a secure-boot signing key may be built for.
+SUPPORTED_SIGNATURE_TYPES = tuple(SIGNATURE_SCHEMES)
 
 
 def ecdsa_scheme(signature_type):
@@ -566,7 +565,7 @@ def check_rsa_private_key(key, expected_size=RSA_3072_KEY_SZ_BITS):
     check(isinstance(key, rsa.RSAPrivateKey), f"Key {key} is not an RSA private key")
     check(key.key_size == expected_size, f"RSA key size {key.key_size} is not {expected_size} bits")
 
-def check_ec_private_key(key, expected_curve=ec.SECP256R1):
+def check_ec_private_key(key, expected_curve):
     """Raise unless `key` is an EC private key on `expected_curve`."""
     check(isinstance(key, ec.EllipticCurvePrivateKey), f"Key {key.__class__} is not an EC private key")
     check(isinstance(key.curve, expected_curve), f"EC key {key.curve} is not using the {expected_curve.name}")
@@ -588,7 +587,7 @@ def check_rsa_public_key(key, expected_size=RSA_3072_KEY_SZ_BITS):
     check(isinstance(key, rsa.RSAPublicKey), f"Key {key} is not an RSA public key")
     check(key.key_size == expected_size, f"RSA key size {key.key_size} is not {expected_size} bits")
 
-def check_ec_public_key(key, expected_curve=ec.SECP256R1):
+def check_ec_public_key(key, expected_curve):
     """Raise unless `key` is an EC public key on `expected_curve`."""
     check(isinstance(key, ec.EllipticCurvePublicKey), f"Key {key.__class__} is not an EC public key")
     check(isinstance(key.curve, expected_curve), f"EC key {key.curve} is not using the {expected_curve.name}")

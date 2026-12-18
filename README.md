@@ -303,12 +303,18 @@ within one second of tool invocation.
 
 ### Manifest and payload hashes
 
-A bundle carries four kinds of hash: `manifest_hash` over the signed region,
-`payload_hash` over the payload's table of contents, or over the ciphertext when
-the payload is encrypted, the payload hash chain, and one hash per image in its
-table-of-contents entry. `manifest_hash_type` names the
-first and `payload_hash_type` the other three. The packer writes SHA2-256
-(`0x01`) or SHA2-384 (`0x02`), and one of them for the whole bundle.
+A bundle carries four kinds of hash:
+
+- `manifest_hash`, over the manifest's signed region.
+- `payload_hash`, over the payload's table of contents. For an encrypted
+  payload it is over the whole ciphertext instead.
+- `payload_hash_chain`, a chain over the plaintext table of contents and every
+  image.
+- One hash per image, in that image's table-of-contents entry.
+
+`manifest_hash_type` names the first and `payload_hash_type` the other three.
+The packer writes SHA2-256 (`0x01`) or SHA2-384 (`0x02`), and one of them for
+the whole bundle.
 
 A classical signature is over a digest of the signed region, and `manifest_hash`
 is a digest of the same bytes. The packer uses one hash for both, so a consumer
@@ -811,14 +817,18 @@ Secure boot ensures that only authorized firmware can execute on the device. Whe
 
 **ECC P-256 (`signature_type: 0x05`)**
 - NIST P-256 curve (secp256r1)
-- ECDSA with deterministic signing (RFC 6979)
+- ECDSA. The `local` authority signs deterministically (RFC 6979). AWS KMS has
+  no option for that, so a signature made through `aws` may differ between
+  builds of the same config, while every other byte of the bundle is
+  reproducible
 - SHA-256 digest
 - 64-byte signatures (32-byte r + 32-byte s Big Ints)
 - Smaller signature and key sizes, higher security
 
 **ECC P-384 (`signature_type: 0x06`)**
 - NIST P-384 curve (secp384r1)
-- ECDSA with deterministic signing (RFC 6979)
+- ECDSA, deterministic (RFC 6979) through `local` and not through `aws`, as
+  for P-256
 - SHA-384 digest of the signed region. `manifest_hash` and the payload hashes
   are SHA2-384 too, so a consumer hashes the manifest once and its integrity
   checks need no second hash. Decrypting a payload still does: the key

@@ -45,8 +45,8 @@ class Row:
 
 
 ROWS = {
-    "sha2-256": Row("0x01u", 32, {}),
-    "sha2-384": Row("0x02u", 48, {"hash.sha2_256": False}),
+    "sha2-256": Row("OCA_HASH_TYPE_SHA2_256", 32, {}),
+    "sha2-384": Row("OCA_HASH_TYPE_SHA2_384", 48, {"hash.sha2_256": False}),
 }
 
 # Each row with the sizes it is rewritten to: none, one byte, one byte short,

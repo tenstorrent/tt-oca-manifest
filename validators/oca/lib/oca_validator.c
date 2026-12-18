@@ -205,7 +205,12 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
     ctx->manifest_digest_type                = 0u;
     ctx->manifest_digest_body                = 0;
-    oca_digest_mark_unwritten(ctx->manifest_digest);
+#if !OCA_CFG_SECURE_BOOT_DISABLED
+    /* The signature check must never find zeros in a buffer nothing wrote. A
+     * build without secure boot hands the digest to no verifier, and its hash
+     * check marks the buffer before the callback writes it. */
+    oca_digest_mark_unwritten(ctx->manifest_digest, sizeof ctx->manifest_digest);
+#endif
 }
 
 /* ------------------------------------------------------------------ */

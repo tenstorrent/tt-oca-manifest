@@ -76,7 +76,7 @@ static inline uint64_t oca_le_u64(const uint8_t *p)
  * class's algorithm signs. The signature check hands the verifier the
  * manifest's digest only when it is of that hash.
  */
-typedef struct oca_class_blobs {
+typedef struct oca_class_description {
     oca_crypto_blob_t signature;   /**< The class's signature field. */
     oca_crypto_blob_t public_key;  /**< The class's public key field. */
     oca_hash_type_t   digest_type; /**< The hash the class's algorithm signs a
@@ -84,7 +84,7 @@ typedef struct oca_class_blobs {
                                         itself. */
     size_t            digest_size; /**< That digest's length in bytes; 0 when
                                         the algorithm signs the message itself. */
-} oca_class_blobs_t;
+} oca_class_description_t;
 
 /**
  * @brief Hold one signature class's signing description to this build.
@@ -124,7 +124,7 @@ typedef struct oca_class_blobs {
  */
 oca_result_t oca_check_class_description(const uint8_t *body,
                                          oca_key_algorithm_t algo,
-                                         oca_class_blobs_t *out);
+                                         oca_class_description_t *out);
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 #endif /* OCA_PARSER_H */

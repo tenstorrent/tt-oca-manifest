@@ -174,39 +174,22 @@ Verified as a drop-in — 4.4.1 produces the same results as 3.81 for every targ
 with no warnings. On the bundled 3.81, `make clean` between variants is the
 workaround.
 
-Expected `make check` output (tail) — every unit test + every fixture
-round-trip passes:
+Expected `make check` output (tail): the unit tests' summary, one `PASS:` line
+for each fixture under `test/fixtures/configs/`, then the sweep's summary. `N`
+stands for a count, which grows as tests and fixtures are added:
 
 ```
-373/373 passed
+N/N passed
 PASS: all_constraints
 PASS: basic
-PASS: basic_sha384
-PASS: control_plane
-PASS: encrypted_aes
-PASS: encrypted_aes_ecdsa_p384
-PASS: encrypted_aes_pqc
-PASS: encrypted_aes_pqc_mldsa
-PASS: multi_image
-PASS: pqc_basic
-PASS: pqc_hybrid_ecdsa
-PASS: pqc_hybrid_ecdsa_p384
-PASS: pqc_hybrid_rsa
-PASS: pqc_secure_mldsa
-PASS: pqc_secure_rsa
-PASS: secure_ecdsa
-PASS: secure_ecdsa_p384
-PASS: secure_ecdsa_p384_der
-PASS: secure_rsa
-PASS: secure_rsa_der
-PASS: secure_rsa_e3
+...
 PASS: secure_rsa_e3_der
-22/22 passed
+N/N passed
 check: complete
 ```
 
-(Counts grow as tests and fixtures are added; the shape is what matters — every
-unit test and every fixture round-trip passes.)
+Every unit test and every fixture round-trip passes, so the two numbers of each
+summary are equal.
 
 `make check` runs the unit tests under the build configuration it is given.
 pytest runs them again under configurations that, between them, turn off each
@@ -305,10 +288,12 @@ fail until it is done.
    `AGENTS.md` lists the algorithms this tooling supports, so this also needs
    the amendment to the cryptographic rules that it describes. A classical
    algorithm also names the hash it signs a digest of in three places that
-   tests hold together: `CLASSIC_SIGNATURE_HASH_TYPES` in
-   `src/oca/constants.py`, `SIGNATURE_HASHES` in `gen_config.py`, and its row
-   in step 3. A hash starts in the packer too: `OcaClassicHashType` and
-   `HASH_CONSTRUCTORS` in `src/oca/constants.py`.
+   tests hold together: its scheme in `SIGNATURE_SCHEMES` in
+   `src/manifest_signing.py`, which the packer's
+   `CLASSIC_SIGNATURE_HASH_TYPES` is read from, `SIGNATURE_HASHES` in
+   `gen_config.py`, and its row in step 3. The scheme's `kms_algorithm` also
+   decides whether the type signs through `aws`. A hash starts in the packer
+   too: `OcaClassicHashType` and `HASH_CONSTRUCTORS` in `src/oca/constants.py`.
 2. **Name it in the public header.** A signature algorithm needs an
    enumerator equal to its code in `enum oca_primitive_type`, which lists the
    `oca_primitive_type_t` values, because the library hands the manifest's byte

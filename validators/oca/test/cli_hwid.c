@@ -125,7 +125,8 @@ static oca_result_t key_matches_anchor(const oca_crypto_blob_t *public_key,
     }
 
     uint8_t digest[32];
-    if (openssl_sha256(public_key->bytes, public_key->length, digest) != OCA_OK) {
+    if (openssl_hash(OCA_HASH_TYPE_SHA2_256, public_key->bytes, public_key->length,
+                     digest, sizeof digest) != OCA_OK) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
     unsigned diff = 0u;

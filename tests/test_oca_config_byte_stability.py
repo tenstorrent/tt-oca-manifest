@@ -100,6 +100,8 @@ _PINNED = {
         37180, "97496130eb296ca9bc3ad3d322bfaf5f84ac4bd3915914aea73cdcb64bc716e6"),
     "validators/oca/test/fixtures/configs/pqc_secure_mldsa.yaml": (
         37180, "384307600ea67dbaf7b06b5a615abebda650a7ecd896142207e27266bfa62884"),
+    "validators/oca/test/fixtures/configs/pqc_secure_mldsa_sha384.yaml": (
+        37180, "0f537a25717cfe33f76107f03f2a520ada566dd9a3c7ace244844a02d00ba1ae"),
     "validators/oca/test/fixtures/configs/pqc_secure_rsa.yaml": (
         37180, "1d12fcd74ed2cd837f97e5802d7da91904285603e548bc2c6163079c56e4c19d"),
     "validators/oca/test/fixtures/configs/secure_ecdsa.yaml": (

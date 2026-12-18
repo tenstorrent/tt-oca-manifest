@@ -91,20 +91,6 @@ oca_result_t openssl_hash(oca_hash_type_t type,
     return OCA_OK;
 }
 
-oca_result_t openssl_sha256(const uint8_t *msg, size_t msg_len,
-                            uint8_t out_digest[32])
-{
-    unsigned out_len = 32u;
-    if (EVP_Digest(msg, msg_len, out_digest, &out_len,
-                   EVP_sha256(), NULL) != 1) {
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
-    }
-    if (out_len != 32u) {
-        return OCA_FAIL_CALLBACK_UNAVAILABLE;
-    }
-    return OCA_OK;
-}
-
 /* RSA-3072 PKCS#1 v1.5 writes a fixed-width signature: the modulus size. */
 #define RSA_3072_SIGNATURE_BYTES 384u
 
@@ -200,6 +186,14 @@ static size_t raw_ec_public_key_bytes(const ecdsa_parameters_t *ecdsa)
 static size_t raw_ec_signature_bytes(const ecdsa_parameters_t *ecdsa)
 {
     return 2u * ecdsa->coord_bytes;
+}
+
+/* Whether a raw value is exactly the length its algorithm fixes. The blob's
+ * length is the size the library validated, and a raw value fills all of it.
+ * The field is wider, and the bytes past the length are not read. */
+static int raw_length_is(const oca_crypto_blob_t *blob, size_t expected)
+{
+    return blob->length == expected && blob->length <= blob->field_length;
 }
 
 /**
@@ -301,8 +295,9 @@ done:
  *
  * @param[in] public_key  The key blob, with its encoding and primitive type.
  * @return A caller-owned EVP_PKEY, or NULL if the encoding is undefined for the
- *         declared primitive, the field is too small, parsing failed, or a DER
- *         key does not occupy exactly its declared length.
+ *         declared primitive, a raw key is not exactly its algorithm's length,
+ *         parsing failed, or a DER key does not occupy exactly its declared
+ *         length.
  */
 static EVP_PKEY *decode_public_key(const oca_crypto_blob_t *public_key)
 {
@@ -325,14 +320,14 @@ static EVP_PKEY *decode_public_key(const oca_crypto_blob_t *public_key)
         return NULL;
     }
     if (public_key->primitive_type == OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256) {
-        if (public_key->field_length < RAW_RSA_PUBLIC_KEY_BYTES) {
+        if (!raw_length_is(public_key, RAW_RSA_PUBLIC_KEY_BYTES)) {
             return NULL;
         }
         return rsa_key_from_raw(public_key->bytes);
     }
     const ecdsa_parameters_t *ecdsa = ecdsa_parameters(public_key->primitive_type);
     if (ecdsa != NULL) {
-        if (public_key->field_length < raw_ec_public_key_bytes(ecdsa)) {
+        if (!raw_length_is(public_key, raw_ec_public_key_bytes(ecdsa))) {
             return NULL;
         }
         return ec_key_from_raw(public_key->bytes, ecdsa);
@@ -629,7 +624,7 @@ oca_result_t openssl_verify_signature(
 
     if (signature->primitive_type == OCA_PRIMITIVE_RSA_3072_PKCS1V15_SHA256) {
         if (signature->encoding != OCA_ENCODING_RAW
-            || signature->field_length < RSA_3072_SIGNATURE_BYTES) {
+            || !raw_length_is(signature, RSA_3072_SIGNATURE_BYTES)) {
             EVP_PKEY_free(pkey);
             return OCA_FAIL_SIGNATURE;
         }
@@ -646,7 +641,7 @@ oca_result_t openssl_verify_signature(
                 return OCA_FAIL_SIGNATURE;
             }
         } else if (signature->encoding == OCA_ENCODING_RAW) {
-            if (signature->field_length < raw_ec_signature_bytes(ecdsa)
+            if (!raw_length_is(signature, raw_ec_signature_bytes(ecdsa))
                 || !ecdsa_raw_to_der(signature->bytes, ecdsa->coord_bytes,
                                      &sig_der, &sig_len)) {
                 EVP_PKEY_free(pkey);

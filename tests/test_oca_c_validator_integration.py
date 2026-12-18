@@ -31,7 +31,7 @@ from tt_boot_manifest.oca.entry import pack_oca_bundle
 from tt_boot_manifest.oca.signing import (build_pqc_signing_key, build_signing_key,
                                           sign_signed_region, sign_signed_region_pqc)
 from tt_boot_manifest.utils import load_config
-from oca_fixtures import build_config
+from oca_fixtures import build_config, openssl_requirement
 
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,25 +48,11 @@ PASS_RE = re.compile(rb"^PASS: \w+ v\d+\.\d+\.\d+\n$")
 REQUIRE_VALIDATOR_ENV = "TT_BOOT_MANIFEST_REQUIRE_VALIDATOR"
 
 
-def _openssl_min_version() -> str:
-    """OPENSSL_MIN_VERSION from the validator Makefile, where it is set."""
-    with open(os.path.join(VALIDATOR_DIR, "Makefile")) as f:
-        return re.search(r"^OPENSSL_MIN_VERSION \?= (\S+)$", f.read(), re.M).group(1)
-
-
 def _validator_unavailable_reason():
     """Why this host cannot build the CLI, or None when it can."""
     if shutil.which("make") is None or shutil.which("pkg-config") is None:
         return "make + pkg-config required to build the OCA validator CLI"
-    minimum = _openssl_min_version()
-    if (subprocess.run(["pkg-config", "--exists", "openssl"]).returncode == 0
-            and subprocess.run(["pkg-config", f"--atleast-version={minimum}",
-                                "openssl"]).returncode != 0):
-        found = subprocess.run(["pkg-config", "--modversion", "openssl"],
-                               capture_output=True, text=True).stdout.strip()
-        return (f"the OCA validator CLI needs OpenSSL {minimum} or later for "
-                f"ML-DSA; pkg-config reports {found}")
-    return None
+    return openssl_requirement.too_old_reason()
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -164,7 +150,7 @@ def _run_cli_at(cli: str, args: list[str]) -> subprocess.CompletedProcess:
      "multi_image", "secure_rsa_e3", "secure_rsa_der", "secure_rsa_e3_der",
      "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa",
      "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384",
-     "basic_sha384", "encrypted_aes_ecdsa_p384"],
+     "basic_sha384", "encrypted_aes_ecdsa_p384", "pqc_secure_mldsa_sha384"],
 )
 def test_cli_pass_for_each_fixture(fixture):
     bin_path = _pack_fixture(fixture)
@@ -1382,7 +1368,7 @@ def _default_toc_max_images() -> int:
         return tomllib.load(handle)["limits"]["toc_max_images"]
 
 
-def _build_config_text(toc_max_images=256, rsa=True, ecdsa=True, ecdsa_p384=True,
+def _build_config_text(toc_max_images=256, rsa=True, ecdsa_p256=True, ecdsa_p384=True,
                        ml_dsa=True, der_rsa=True, der_ecdsa=True, aes_128=True,
                        aes_256=True, encryption=True, sha2_256=True,
                        sha2_384=True) -> str:
@@ -1392,7 +1378,7 @@ def _build_config_text(toc_max_images=256, rsa=True, ecdsa=True, ecdsa_p384=True
         "hash.sha2_256": sha2_256,
         "hash.sha2_384": sha2_384,
         "signature_classic.rsa_3072_pkcs1v15_sha256": rsa,
-        "signature_classic.ecdsa_p256_sha256": ecdsa,
+        "signature_classic.ecdsa_p256_sha256": ecdsa_p256,
         "signature_classic.ecdsa_p384_sha384": ecdsa_p384,
         "signature_pqc.ml_dsa_87": ml_dsa,
         "der.rsa_public_key": der_rsa,
@@ -1533,7 +1519,7 @@ def rsa_raw_only_cli(tmp_path_factory):
     """RSA-3072 with raw public keys only, AES-256-CBC only and SHA2-256 only:
     no ECDSA, no ML-DSA, no DER, no AES-128-CBC, no SHA2-384."""
     return _configured_cli(str(tmp_path_factory.mktemp("rsa-raw-only")),
-                           _build_config_text(ecdsa=False, ecdsa_p384=False,
+                           _build_config_text(ecdsa_p256=False, ecdsa_p384=False,
                                               ml_dsa=False, der_rsa=False,
                                               der_ecdsa=False, aes_128=False,
                                               sha2_384=False))
@@ -1544,8 +1530,18 @@ def ecdsa_p384_only_cli(tmp_path_factory):
     """ECDSA P-384 alone, with DER signatures, and SHA2-384 alone: no RSA, no
     P-256, no ML-DSA, no SHA2-256."""
     return _configured_cli(str(tmp_path_factory.mktemp("ecdsa-p384-only")),
-                           _build_config_text(rsa=False, ecdsa=False, ml_dsa=False,
+                           _build_config_text(rsa=False, ecdsa_p256=False, ml_dsa=False,
                                               der_rsa=False, sha2_256=False))
+
+
+@pytest.fixture(scope="module")
+def ml_dsa_sha2_384_only_cli(tmp_path_factory):
+    """ML-DSA-87 alone, and SHA2-384 alone: no classical signature, no DER, no
+    SHA2-256, and so no payload encryption, whose key derivation needs it."""
+    return _configured_cli(str(tmp_path_factory.mktemp("ml-dsa-sha2-384-only")),
+                           _build_config_text(rsa=False, ecdsa_p256=False, ecdsa_p384=False,
+                                              der_rsa=False, der_ecdsa=False,
+                                              encryption=False, sha2_256=False))
 
 
 @pytest.fixture(scope="module")
@@ -1582,6 +1578,8 @@ def no_encryption_cli(tmp_path_factory):
     ("rsa_raw_only_cli", "pqc_hybrid_rsa", "ALGORITHM_NOT_ENABLED"),
     ("rsa_raw_only_cli", "encrypted_aes", "PASS"),
     ("rsa_raw_only_cli", "encrypted_aes_pqc", "ALGORITHM_NOT_ENABLED"),
+    ("ml_dsa_sha2_384_only_cli", "pqc_secure_mldsa_sha384", "PASS"),
+    ("ml_dsa_sha2_384_only_cli", "pqc_secure_mldsa", "ALGORITHM_NOT_ENABLED"),
     ("no_encryption_cli", "secure_rsa", "PASS"),
     ("no_encryption_cli", "encrypted_aes", "ALGORITHM_NOT_ENABLED"),
     ("no_encryption_cli", "encrypted_aes_pqc_mldsa", "ALGORITHM_NOT_ENABLED"),
@@ -2651,15 +2649,16 @@ def test_cli_non_secure_bundle_with_populated_signing_fields_validates(
 # ML-DSA-87: the PQC signature class end to end
 #
 # The fixtures sign with the committed ML-DSA-87 development key: PQC-only
-# (pqc_secure_mldsa), hybrid with RSA-3072 and with ECDSA P-256, and PQC-only
-# with an encrypted payload. The harness verifies pure FIPS 204 ML-DSA-87 over
-# the raw signed region with the empty context. Tampering with a signed byte
-# re-seals manifest_hash, so the bundle reaches the check under test.
+# (pqc_secure_mldsa, and pqc_secure_mldsa_sha384 with SHA2-384 hashes), hybrid
+# with RSA-3072, with ECDSA P-256 and with ECDSA P-384, and PQC-only with an
+# encrypted payload. The harness verifies pure FIPS 204 ML-DSA-87 over the raw
+# signed region with the empty context. Tampering with a signed byte re-seals
+# manifest_hash, so the bundle reaches the check under test.
 # ---------------------------------------------------------------------------
 
 ML_DSA_87_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "mldsa87_private_key.pem")
-MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa",
-                  "pqc_hybrid_ecdsa_p384"]
+MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
+                  "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
 HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
 
 _SIGNATURE_PQC_SPAN = slice(oca_constants.OFF_SIGNATURE_PQC,
@@ -3462,6 +3461,46 @@ def test_cli_refuses_a_sha2_384_digest_declared_as_sha2_256(tmp_path):
                     "MANIFEST_HASH")
 
 
+# An OCA-PQC manifest signed with ML-DSA-87 alone has no classical signature
+# to set its hash, so its config states SHA2-384.
+_MLDSA_SHA2_384 = "pqc_secure_mldsa_sha384"
+
+
+def test_cli_the_mldsa_only_sha2_384_fixture_is_hashed_as_it_states():
+    data = _fixture_bytes(_MLDSA_SHA2_384)
+    assert data[oca_constants.OFF_SECURE_BOOT_CONTROL] == _PQC_ONLY_ENFORCED
+    assert data[oca_constants.OFF_MANIFEST_HASH_TYPE] == 0x02
+    assert data[oca_constants.OFF_PAYLOAD_HASH_TYPE] == 0x02
+    signed_region = bytes(data[:oca_constants.PQC_SIGNED_REGION_END])
+    assert bytes(data[oca_constants.OFF_PQC_MANIFEST_HASH:
+                      oca_constants.OFF_PQC_MANIFEST_HASH + oca_constants.HASH_FIELD_SIZE]) \
+        == _hash_field(hashlib.sha384(signed_region).digest())
+
+
+@pytest.mark.parametrize("position", [0, 47, 48])
+def test_cli_compares_every_byte_of_an_mldsa_only_bundles_sha2_384_manifest_hash(
+        tmp_path, position):
+    """The first and last byte of the digest, and the byte after it, which
+    must be zero. The signature is intact, so the refusal is the hash's."""
+    data = _fixture_bytes(_MLDSA_SHA2_384)
+    data[oca_constants.OFF_PQC_MANIFEST_HASH + position] ^= 0x01
+    _assert_refused(_run_bundle(tmp_path, data, f"mldsa_sha384_hash_{position}",
+                                flags=_read_flags(_MLDSA_SHA2_384)),
+                    "MANIFEST_HASH")
+
+
+def test_cli_an_mldsa_only_bundle_relabelled_to_the_other_hash_is_refused(tmp_path):
+    """manifest_hash_type is inside the signed region. Relabelled to SHA2-256
+    with manifest_hash recomputed to match, the bundle passes the hash check
+    and is refused by the signature."""
+    data = _fixture_bytes(_MLDSA_SHA2_384)
+    data[oca_constants.OFF_MANIFEST_HASH_TYPE] = 0x01
+    _reseal_manifest_hash(data)
+    _assert_refused(_run_bundle(tmp_path, data, "mldsa_sha384_relabelled",
+                                flags=_read_flags(_MLDSA_SHA2_384)),
+                    "SIGNATURE")
+
+
 # ---------------------------------------------------------------------------
 # The digest handed to the verifier
 #
@@ -3481,8 +3520,8 @@ _SIGNED_FIXTURES = [
     "secure_rsa", "secure_rsa_der", "secure_rsa_e3", "secure_rsa_e3_der", "secure_ecdsa",
     "secure_ecdsa_p384", "secure_ecdsa_p384_der",
     "encrypted_aes", "encrypted_aes_ecdsa_p384", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
-    "pqc_secure_rsa", "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa",
-    "pqc_hybrid_ecdsa_p384",
+    "pqc_secure_rsa", "pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
+    "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
 ]
 
 # (fixture, the other hash): a classically signed bundle relabelled to the hash
@@ -3649,8 +3688,7 @@ def test_an_openssl_below_the_minimum_is_a_reason_naming_both_versions(monkeypat
     """On a host whose OpenSSL is too old the suite skips — or, with
     TT_BOOT_MANIFEST_REQUIRE_VALIDATOR set, fails — saying what it needs and
     what it found."""
-    monkeypatch.setattr(sys.modules[__name__], "_openssl_min_version",
-                        _unreachable_openssl_minimum)
+    monkeypatch.setattr(openssl_requirement, "minimum_version", _unreachable_openssl_minimum)
     reason = _validator_unavailable_reason()
     assert reason is not None
     assert "99.0.0" in reason and "pkg-config reports" in reason

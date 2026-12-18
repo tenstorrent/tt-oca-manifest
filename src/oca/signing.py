@@ -258,12 +258,13 @@ def declared_signature_size(signature_type: int, encoding: int) -> int:
     That is trivially satisfiable for fixed-length encodings, where the length
     follows from the algorithm alone. For a DER ECDSA signature it is not: an
     RFC 3279 `ECDSA-Sig-Value` is 70-72 bytes for P-256, and 102-104 for P-384,
-    depending on the leading-zero and high-bit handling of r and s, and
-    deterministic signing (RFC 6979) means re-signing yields the identical
-    signature, so there is no sign-measure-re-sign loop that converges. The spec
-    resolves this by making the field a MAXIMUM for that one case: it carries
-    the algorithm's largest possible DER length, the DER length octets
-    self-describe the actual size within it, and the gap is zero-filled.
+    depending on the leading-zero and high-bit handling of r and s, and the
+    `local` authority's deterministic signing (RFC 6979) means re-signing yields
+    the identical signature, so there is no sign-measure-re-sign loop that
+    converges. The spec resolves this by making the field a MAXIMUM for that
+    one case: it carries the algorithm's largest possible DER length, the DER
+    length octets self-describe the actual size within it, and the gap is
+    zero-filled.
     """
     if encoding == ENCODING_RAW:
         size = oca_consts.CLASSIC_RAW_SIGNATURE_LENGTHS.get(signature_type)

@@ -18,20 +18,27 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
                                      const oca_callbacks_t *cb,
                                      oca_validation_context_t *ctx)
 {
-    /* The callback writes into the context when there is one, so the digest
-     * the verifier is later handed is the one compared here. The record is
-     * cleared, and the buffer marked unwritten, before anything can return:
-     * a check that refuses leaves no digest, and a callback that reports
-     * success without writing leaves a value no signature is over. */
-    uint8_t unkept[OCA_MANIFEST_DIGEST_BUFFER_SIZE];
-    uint8_t *digest = unkept;
-    if (ctx != 0) {
-        ctx->manifest_digest_type = 0u;
-        ctx->manifest_digest_body = 0;
-        digest = ctx->manifest_digest;
+    if (ctx == 0) {
+        return OCA_FAIL_INVALID_ARG;
     }
-    oca_digest_mark_unwritten(digest);
+    /* The callback writes into the context, so the digest the verifier is
+     * later handed is the one compared here. The record is cleared, and the
+     * buffer marked unwritten, before any other return: a check that refuses
+     * leaves no digest, and a callback that reports success without writing
+     * leaves a value no signature is over.
+     *
+     * A build without secure boot has no verifier to hand a digest to. It
+     * computes the digest in the same buffer and records nothing about it. */
+    uint8_t *const digest = ctx->manifest_digest;
+#if !OCA_CFG_SECURE_BOOT_DISABLED
+    ctx->manifest_digest_type = 0u;
+    ctx->manifest_digest_body = 0;
+#endif
+    oca_digest_mark_unwritten(digest, sizeof ctx->manifest_digest);
 
+    if (body == 0) {
+        return OCA_FAIL_INVALID_ARG;
+    }
     oca_result_t status;
     const oca_variant_t *v = oca_variant_for_body(body, &status);
     if (v == 0) {
@@ -66,10 +73,10 @@ oca_result_t oca_check_manifest_hash(const uint8_t *body,
     if (oca_ct_any_nonzero(embedded + size, OCA_LEN_HASH_FIELD - size) != 0) {
         return OCA_FAIL_MANIFEST_HASH;
     }
-    if (ctx != 0) {
-        ctx->manifest_digest_type = hash->type;
-        ctx->manifest_digest_body = body;
-    }
+#if !OCA_CFG_SECURE_BOOT_DISABLED
+    ctx->manifest_digest_type = hash->type;
+    ctx->manifest_digest_body = body;
+#endif
     return OCA_OK;
 }
 
@@ -121,8 +128,9 @@ static oca_result_t verify_signature_by_class(const uint8_t *body,
                                      oca_validation_context_t *ctx,
                                      oca_key_algorithm_t algo)
 {
-    oca_class_blobs_t blobs;
-    oca_result_t described = oca_check_class_description(body, algo, &blobs);
+    oca_class_description_t description;
+    oca_result_t described =
+        oca_check_class_description(body, algo, &description);
     if (described != OCA_OK) {
         return described;
     }
@@ -135,16 +143,16 @@ static oca_result_t verify_signature_by_class(const uint8_t *body,
     message.digest      = 0;
     message.digest_len  = 0u;
     message.digest_type = 0u;
-    if (blobs.digest_size != 0u
-        && ctx->manifest_digest_type == blobs.digest_type
+    if (description.digest_size != 0u
+        && ctx->manifest_digest_type == description.digest_type
         && ctx->manifest_digest_body == body
-        && oca_ct_any_nonzero(ctx->manifest_digest, blobs.digest_size) != 0) {
+        && oca_ct_any_nonzero(ctx->manifest_digest, description.digest_size) != 0) {
         message.digest      = ctx->manifest_digest;
-        message.digest_len  = blobs.digest_size;
-        message.digest_type = blobs.digest_type;
+        message.digest_len  = description.digest_size;
+        message.digest_type = description.digest_type;
     }
-    oca_result_t r = cb->verify_signature(&blobs.signature, &blobs.public_key,
-                                          &message);
+    oca_result_t r = cb->verify_signature(&description.signature,
+                                          &description.public_key, &message);
     if (message.digest != 0) {
         ctx->manifest_digest_type = 0u;
         ctx->manifest_digest_body = 0;
@@ -166,6 +174,9 @@ oca_result_t oca_check_signature(const uint8_t *body,
 #if OCA_CFG_SECURE_BOOT_DISABLED
     return oca_secure_boot_not_built(body, cb, ctx);
 #else
+    if (body == 0) {
+        return OCA_FAIL_INVALID_ARG;
+    }
     oca_result_t status;
     const oca_variant_t *v = oca_variant_for_body(body, &status);
     if (v == 0) {

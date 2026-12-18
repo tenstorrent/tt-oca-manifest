@@ -716,17 +716,34 @@ def reject_deferred_features(config: Dict[str, Any]) -> None:
             deferred_feature="Co-signer entries",
         )
 
-    # Hash algorithms.
-    written = {hash_type.value for hash_type in oca_consts.OcaClassicHashType}
+    # Hash algorithms. A hash the format defines and the packer does not write
+    # is a deferred feature. Any other value is one the format reserves.
+    written = _written_hash_names()
     for fname in ("manifest_hash_type", "payload_hash_type"):
         v = config.get(fname)
-        if v is not None and int(v) not in written:
+        if v is None or int(v) in written:
+            continue
+        if int(v) in oca_consts.FORMAT_HASH_TYPES:
             raise OcaConfigError(
                 f"OCA feature deferred to future pass: Hash algorithms beyond SHA2-256 "
                 f"and SHA2-384 (field {fname})",
                 field_name=fname,
                 deferred_feature="Hash algorithms beyond SHA2-256 and SHA2-384",
             )
+        defined = oca_consts.FORMAT_HASH_TYPES
+        writes = " and ".join(f"{value:#04x} ({name})" for value, name in sorted(written.items()))
+        raise OcaConfigError(
+            f"{fname} {int(v):#04x} is not a hash type: the format defines "
+            f"{defined[0]:#04x} to {defined[-1]:#04x} and reserves every other value. "
+            f"The packer writes {writes}",
+            field_name=fname,
+        )
+
+
+def _written_hash_names() -> Dict[int, str]:
+    """The name of each hash type the packer writes, by its value."""
+    return {hash_type.value: hash_type.name.replace("_", "-", 1)
+            for hash_type in oca_consts.OcaClassicHashType}
 
 
 def _normalize_hash_types(config: Dict[str, Any], out: Dict[str, Any],
@@ -742,8 +759,7 @@ def _normalize_hash_types(config: Dict[str, Any], out: Dict[str, Any],
     With a classical signature the manifest's hash is the one the signature
     type names, and is the default. Without one it defaults to SHA2-256.
     """
-    names = {hash_type.value: hash_type.name.replace("_", "-", 1)
-             for hash_type in oca_consts.OcaClassicHashType}
+    names = _written_hash_names()
     stated_manifest = config.get("manifest_hash_type")
     stated_payload = config.get("payload_hash_type")
 
@@ -769,7 +785,8 @@ def _normalize_hash_types(config: Dict[str, Any], out: Dict[str, Any],
             raise OcaConfigError(
                 f"manifest_hash_type {manifest_hash_type:#04x} ({names[manifest_hash_type]}) "
                 f"does not match signature_type {signature_type:#04x}, which signs a "
-                f"{names[signed_with]} digest; the packer writes one hash for both",
+                f"{names[signed_with]} digest; the packer writes one hash for both. "
+                f"Remove manifest_hash_type, or set it to {signed_with:#04x}",
                 field_name="manifest_hash_type",
             )
 
@@ -779,7 +796,8 @@ def _normalize_hash_types(config: Dict[str, Any], out: Dict[str, Any],
         raise OcaConfigError(
             f"payload_hash_type {payload_hash_type:#04x} ({names[payload_hash_type]}) "
             f"differs from manifest_hash_type {manifest_hash_type:#04x} "
-            f"({names[manifest_hash_type]}); the packer writes one hash for a bundle",
+            f"({names[manifest_hash_type]}); the packer writes one hash for a bundle. "
+            f"Remove payload_hash_type, or set it to {manifest_hash_type:#04x}",
             field_name="payload_hash_type",
         )
 

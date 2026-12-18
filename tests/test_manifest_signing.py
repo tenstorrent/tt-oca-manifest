@@ -109,15 +109,41 @@ def test_check_ec_private_key_invalid():
     rsa_key = rsa.generate_private_key(65537, 2048)
 
     with pytest.raises(AssertionError):
-        check_ec_private_key(rsa_key)
+        check_ec_private_key(rsa_key, ec.SECP256R1)
 
-def test_check_ec_private_key_wrong_curve():
-    # The check expects P-256 unless it is told another curve.
-    wrong_curve_key = ec.generate_private_key(ec.SECP384R1())
+EC_CURVES = [(ec.SECP256R1, ec.SECP384R1), (ec.SECP384R1, ec.SECP256R1)]
+
+@pytest.mark.parametrize("curve, other_curve", EC_CURVES)
+def test_check_ec_private_key_wrong_curve(curve, other_curve):
+    key = ec.generate_private_key(curve())
+
+    check_ec_private_key(key, curve)
+    with pytest.raises(AssertionError):
+        check_ec_private_key(key, other_curve)
+
+@pytest.mark.parametrize("curve, other_curve", EC_CURVES)
+def test_check_ec_public_key_wrong_curve(curve, other_curve):
+    key = ec.generate_private_key(curve()).public_key()
+
+    check_ec_public_key(key, curve)
+    with pytest.raises(AssertionError):
+        check_ec_public_key(key, other_curve)
+
+def test_check_ec_public_key_invalid():
+    rsa_key = rsa.generate_private_key(65537, 2048).public_key()
 
     with pytest.raises(AssertionError):
-        check_ec_private_key(wrong_curve_key)
-    check_ec_private_key(wrong_curve_key, ec.SECP384R1)
+        check_ec_public_key(rsa_key, ec.SECP256R1)
+
+def test_the_ec_key_checks_have_no_default_curve():
+    """Each check is told the curve it holds a key to. With a default, a call
+    that forgot the curve would pass a P-256 key where another was meant."""
+    key = ec.generate_private_key(ec.SECP256R1())
+
+    with pytest.raises(TypeError):
+        check_ec_private_key(key)
+    with pytest.raises(TypeError):
+        check_ec_public_key(key.public_key())
 
 ### Local Signing Tests #####
 
@@ -416,6 +442,38 @@ def test_the_aws_authority_refuses_a_kms_key_on_another_curve(
     assert kms.sign_requests == []
 
 
+def _kms_key_of_type(signature_type) -> AWSKey:
+    """An AWS key that holds a signature type and nothing else. No KMS is
+    reached: the key is not fetched."""
+    key = AWSKey.__new__(AWSKey)
+    key.signature_type = signature_type
+    return key
+
+
+@pytest.mark.parametrize("signature_type, algorithm", [
+    (ManifestSignatureType.RSA_3072.value, "RSASSA_PKCS1_V1_5_SHA_256"),
+    (ManifestSignatureType.ECC_P_256.value, "ECDSA_SHA_256"),
+    (ManifestSignatureType.ECC_P_384.value, "ECDSA_SHA_384"),
+])
+def test_the_aws_key_names_the_kms_algorithm_of_its_type(signature_type, algorithm):
+    key = _kms_key_of_type(signature_type)
+    key.get_signing_algorithm()
+    assert key.signing_algorithm == algorithm
+
+
+@pytest.mark.parametrize("signature_type", [
+    ManifestSignatureType.ML_DSA_87.value, ManifestSignatureType.NO_SIGNATURE.value, 0x7F])
+def test_the_aws_key_refuses_a_type_kms_cannot_sign(signature_type):
+    """ML-DSA-87 is a supported type with no KMS algorithm; the other two are
+    not signing types. prepare_signing_key() refuses each before it builds the
+    key, and the key refuses again for a caller that builds one itself."""
+    key = _kms_key_of_type(signature_type)
+    with pytest.raises(ValueError,
+                       match=f"Unsupported signing type {signature_type} for AWS KMS signing"):
+        key.get_signing_algorithm()
+    assert not hasattr(key, "signing_algorithm")
+
+
 def test_the_stand_in_kms_refuses_what_kms_refuses():
     """The tests above lean on the stand-in refusing a wrong algorithm or
     digest, so that is held here: a stand-in that signed anything would let a
@@ -554,13 +612,13 @@ def test_every_supported_signature_type_names_its_authorities():
 
 
 def test_every_supported_signature_type_has_a_scheme():
-    """Each supported type states what it signs with. A type names its KMS
-    algorithm exactly when it signs through `aws`, and an ECDSA type's coordinate
-    width is its curve's."""
+    """Each supported type states what it signs with. A type's authorities are
+    read from its scheme: `local` always, and `aws` exactly when the scheme
+    names a KMS algorithm. An ECDSA type's coordinate width is its curve's."""
     assert set(SIGNATURE_SCHEMES) == set(SIGNING_AUTHORITIES_BY_TYPE)
     for signature_type, scheme in SIGNATURE_SCHEMES.items():
-        signs_through_aws = "aws" in SIGNING_AUTHORITIES_BY_TYPE[signature_type]
-        assert (scheme.kms_algorithm is not None) == signs_through_aws
+        assert SIGNING_AUTHORITIES_BY_TYPE[signature_type] == (
+            ("local", "aws") if scheme.kms_algorithm is not None else ("local",))
         if scheme.curve is None:
             assert scheme.coordinate_bytes == 0
             assert ecdsa_scheme(signature_type) is None
@@ -667,13 +725,13 @@ def test_prepare_signing_key_kms_rsa():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = 1
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_rsa_0"
+    test_manifest['signing_key_name'] = "kms_test_rsa_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_RSA_0
     # Setup KMS RSA Key from updated manifest config
     secure_boot = convert_to_int(test_manifest['boot_arguments']['secure_boot'])
     kms_signing_key = prepare_signing_key(test_manifest, secure_boot)
     assert isinstance(kms_signing_key, AWSKey)
-    assert kms_signing_key.name == 'kms_sep_test_rsa_0'
+    assert kms_signing_key.name == 'kms_test_rsa_0'
     assert kms_signing_key.signature_type == 1
     assert kms_signing_key.signing_authority == 'aws'
     assert kms_signing_key.keyID == AWS_KMS_TEST_RSA_0
@@ -689,7 +747,7 @@ def test_generate_verified_signature_kms_rsa():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = 1
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_rsa_0"
+    test_manifest['signing_key_name'] = "kms_test_rsa_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_RSA_0
     # Setup KMS RSA Key from updated manifest config
     secure_boot = convert_to_int(test_manifest['boot_arguments']['secure_boot'])
@@ -745,14 +803,14 @@ def test_prepare_signing_key_kms_ecc():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = ManifestSignatureType.ECC_P_256.value
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_ecc_0"
+    test_manifest['signing_key_name'] = "kms_test_ecc_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_ECC_0
     # Mark the manifest as being for BL2 to get around ECC signing restrictions
     test_manifest['manifest_identifier'] = 0x324c4254
     # Setup KMS RSA Key from updated manifest config
     secure_boot = convert_to_int(test_manifest['boot_arguments']['secure_boot'])
     kms_signing_key = prepare_signing_key(test_manifest, secure_boot)
-    assert kms_signing_key.name == 'kms_sep_test_ecc_0'
+    assert kms_signing_key.name == 'kms_test_ecc_0'
     assert kms_signing_key.signature_type == ManifestSignatureType.ECC_P_256.value
     assert kms_signing_key.signing_authority == 'aws'
     assert kms_signing_key.keyID == AWS_KMS_TEST_ECC_0
@@ -768,7 +826,7 @@ def test_generate_verified_signature_kms_ecc():
     test_manifest['signing_key_file'] = ""
     test_manifest['signature_type'] = ManifestSignatureType.ECC_P_256.value
     test_manifest['signing_authority'] = 'aws'
-    test_manifest['signing_key_name'] = "kms_sep_test_ECC_0"
+    test_manifest['signing_key_name'] = "kms_test_ECC_0"
     test_manifest['signing_key_id'] = AWS_KMS_TEST_ECC_0
     # Mark the manifest as being for BL2 to get around ECC signing restrictions
     test_manifest['manifest_identifier'] = 0x324c4254
@@ -786,7 +844,7 @@ def _kms_p384_manifest() -> dict:
                     "Set it to the id of a KMS key of spec ECC_NIST_P384.")
     manifest = _ecdsa_manifest(ManifestSignatureType.ECC_P_384.value, "")
     manifest.update({'signing_authority': 'aws',
-                     'signing_key_name': 'kms_sep_test_ecc_p384_0',
+                     'signing_key_name': 'kms_test_ecc_p384_0',
                      'signing_key_id': AWS_KMS_TEST_ECC_P384_0})
     return manifest
 

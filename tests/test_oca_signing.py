@@ -22,10 +22,12 @@ import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa
+from cryptography.hazmat.primitives.asymmetric import utils as ec_utils
 
 from tt_boot_manifest import manifest_signing
 from tt_boot_manifest.oca import constants as oca_consts
 from tt_boot_manifest.oca.entry import pack_oca_bundle
+from tt_boot_manifest.oca.signing import sign_signed_region
 from tt_boot_manifest.oca.validators import OcaConfigError
 from oca_fixtures import (
     ECC_P256_KEY_PATH,
@@ -687,6 +689,68 @@ def test_an_ecdsa_bundle_signed_through_the_aws_authority_verifies(
     assert classic_signature_valid(bytes(manifest))
     manifest[oca_consts.OFF_MANIFEST_IDENTIFIER] ^= 0x01
     assert not classic_signature_valid(bytes(manifest))
+
+
+# ---------------------------------------------------------------------------
+# The raw encoding of what a signing authority returns
+#
+# sign_signed_region() takes the signature its key produced and writes it as
+# the manifest carries it. A signature the type cannot have, or a type with no
+# raw form, is refused there. No real key returns either, so a stand-in does.
+# ---------------------------------------------------------------------------
+
+RAW_ENCODING = oca_consts.OcaClassicPublicKeyEncoding.RAW_BYTES.value
+RSA_3072 = manifest_signing.ManifestSignatureType.RSA_3072.value
+ECC_P_384 = manifest_signing.ManifestSignatureType.ECC_P_384.value
+ML_DSA_87 = manifest_signing.ManifestSignatureType.ML_DSA_87.value
+
+
+class ReturnsASignature:
+    """A signing key of one type whose authority returns the bytes given."""
+
+    def __init__(self, signature_type, returned):
+        self.signature_type = signature_type
+        self.returned = returned
+        self.signature = None
+
+    def generate_verified_signature(self, message):
+        self.signature = self.returned
+        return self.returned
+
+
+def test_the_raw_encoding_of_an_rsa_signature_is_the_signature():
+    returned = bytes(range(256)) + bytes(128)
+    field = sign_signed_region(b"region", ReturnsASignature(RSA_3072, returned),
+                               RAW_ENCODING, 384)
+    assert field == returned.ljust(oca_consts.SIGNATURE_CLASSIC_SIZE, b"\x00")
+
+
+def test_the_raw_encoding_of_an_ecdsa_signature_is_r_then_s_at_the_curves_width():
+    returned = ec_utils.encode_dss_signature(0x0102, 0x0304)
+    field = sign_signed_region(b"region", ReturnsASignature(ECC_P_384, returned),
+                               RAW_ENCODING, 96)
+    assert field[:96] == (0x0102).to_bytes(48, "big") + (0x0304).to_bytes(48, "big")
+    assert field[96:] == bytes(oca_consts.SIGNATURE_CLASSIC_SIZE - 96)
+
+
+@pytest.mark.parametrize("length", [1, 383, 385, 512])
+def test_an_rsa_signature_of_another_length_is_refused(length):
+    with pytest.raises(OcaConfigError) as refused:
+        sign_signed_region(b"region", ReturnsASignature(RSA_3072, b"\x5a" * length),
+                           RAW_ENCODING, 384)
+    assert refused.value.field_name == "signature_type"
+    assert f"unexpected RSA signature length {length}; expected 384" in str(refused.value)
+
+
+@pytest.mark.parametrize("signature_type", [ML_DSA_87, 0x7F])
+def test_a_signing_type_with_no_raw_encoding_is_refused(signature_type):
+    """ML-DSA-87 has a signing type and no classical raw form, and 0x7F is no
+    signing type at all."""
+    with pytest.raises(OcaConfigError) as refused:
+        sign_signed_region(b"region", ReturnsASignature(signature_type, b"\x5a" * 64),
+                           RAW_ENCODING, 64)
+    assert refused.value.field_name == "signature_encoding"
+    assert f"raw encoding not supported for signing type {signature_type}" in str(refused.value)
 
 
 # ---------------------------------------------------------------------------

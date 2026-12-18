@@ -139,10 +139,10 @@ oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t enco
 /** The digests this build enables, for manifest_hash_type and payload_hash_type. */
 static const oca_hash_algorithm_t HASHES[] = {
 #if OCA_CFG_HASH_SHA2_256
-    { 0x01u, HASH_DIGEST_SIZE(32u) },
+    { OCA_HASH_TYPE_SHA2_256, HASH_DIGEST_SIZE(32u) },
 #endif
 #if OCA_CFG_HASH_SHA2_384
-    { 0x02u, HASH_DIGEST_SIZE(48u) },
+    { OCA_HASH_TYPE_SHA2_384, HASH_DIGEST_SIZE(48u) },
 #endif
     { 0x00u, 0u },
 };

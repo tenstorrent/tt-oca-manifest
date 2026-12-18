@@ -19,7 +19,9 @@ import os
 
 import pytest
 
-from oca_fixtures.manifest_reader import classic_signature_valid, signed_region
+from oca_fixtures.manifest_reader import (classic_signature_valid, pqc_signature_valid,
+                                          signed_region)
+from tt_boot_manifest.manifest_signing import SIGNATURE_SCHEMES
 from tt_boot_manifest.oca import constants as oca_consts
 from tt_boot_manifest.oca import entry as oca_entry
 from tt_boot_manifest.oca.validators import OcaConfigError, validate_and_normalize_oca_classic
@@ -74,6 +76,31 @@ def signed_config(tmp_path, signature_type, key_file):
     return config
 
 
+def ml_dsa_config(tmp_path):
+    """The same config as an OCA-PQC manifest signed with ML-DSA-87 alone."""
+    config = unsigned_config(tmp_path)
+    config.update({
+        "manifest_format": "oca-pqc",
+        "secure_boot": 1,
+        "secure_boot_classic": 0,
+        "secure_boot_pqc": 1,
+        "signature_type_pqc": 0x33,
+        "signing_authority_pqc": "local",
+        "signing_key_file_pqc": os.path.join(KEYS, "mldsa87_private_key.pem"),
+        "allow_test_signing_key": True,
+        "public_key_select_pqc": 0x01,
+    })
+    return config
+
+
+# The configs whose hash no classical signature sets: unsigned, and signed with
+# ML-DSA-87 alone, which signs the region itself and not a digest of it.
+NO_CLASSICAL_SIGNATURE = [
+    pytest.param(unsigned_config, id="unsigned"),
+    pytest.param(ml_dsa_config, id="ml-dsa-87-alone"),
+]
+
+
 def hash_field(digest: bytes) -> bytes:
     """A digest as a hash field holds it: at the start, zero after it."""
     return digest.ljust(oca_consts.HASH_FIELD_SIZE, b"\x00")
@@ -94,17 +121,26 @@ def toc_entries(payload: bytes):
         yield entry, payload[offset:offset + length]
 
 
+def body_of(bundle: bytes) -> bytes:
+    """The manifest body at the start of a bundle, of either variant."""
+    pqc = bundle[:4] == oca_consts.OCAP_MAGIC
+    variant = oca_consts.PQC_VARIANT if pqc else oca_consts.CLASSIC_VARIANT
+    return bundle[:variant.body_size]
+
+
 def assert_every_hash_is(bundle: bytes, hash_type: int) -> None:
-    """Every hash field of a cleartext OCA-Classic bundle holds a digest of
-    `hash_type`, over the bytes the format says it covers."""
+    """Every hash field of a cleartext bundle, of either variant, holds a
+    digest of `hash_type`, over the bytes the format says it covers."""
     digest_of = HASHLIB[hash_type]
-    body = bundle[:oca_consts.CLASSIC_VARIANT.body_size]
-    payload = bundle[oca_consts.CLASSIC_VARIANT.body_size:]
+    body = body_of(bundle)
+    payload = bundle[len(body):]
     assert body[oca_consts.OFF_MANIFEST_HASH_TYPE] == hash_type
     assert body[oca_consts.OFF_PAYLOAD_HASH_TYPE] == hash_type
 
-    assert field(body, oca_consts.OFF_MANIFEST_HASH) == hash_field(
-        digest_of(signed_region(body)).digest())
+    manifest_hash = (oca_consts.OFF_PQC_MANIFEST_HASH
+                     if len(body) == oca_consts.PQC_VARIANT.body_size
+                     else oca_consts.OFF_MANIFEST_HASH)
+    assert field(body, manifest_hash) == hash_field(digest_of(signed_region(body)).digest())
 
     toc_bytes = int.from_bytes(field(body, oca_consts.OFF_PAYLOAD_HASHED_LENGTH, 8), "little")
     assert field(body, oca_consts.OFF_PAYLOAD_HASH) == hash_field(
@@ -144,34 +180,61 @@ def test_stating_the_hash_the_signature_is_over_changes_nothing(
 def test_a_manifest_hash_the_signature_is_not_over_is_refused(
         tmp_path, signature_type, key_file, hash_type):
     """The packer does not mix: a manifest hash of another algorithm than the
-    classical signature's digest is refused by name."""
+    classical signature's digest is refused by name, and the message gives the
+    value that would be accepted."""
     config = signed_config(tmp_path, signature_type, key_file)
     config["manifest_hash_type"] = SHA2_384 if hash_type == SHA2_256 else SHA2_256
     with pytest.raises(OcaConfigError) as refused:
         oca_entry.pack_oca_bundle(config)
     assert refused.value.field_name == "manifest_hash_type"
     assert "signature_type" in str(refused.value)
+    assert f"Remove manifest_hash_type, or set it to {hash_type:#04x}" in str(refused.value)
 
 
+@pytest.mark.parametrize("config_for", NO_CLASSICAL_SIGNATURE)
 @pytest.mark.parametrize("hash_type", [SHA2_256, SHA2_384])
-def test_an_unsigned_bundle_takes_the_hash_it_states(tmp_path, hash_type):
-    config = unsigned_config(tmp_path)
+def test_a_bundle_with_no_classical_signature_takes_the_hash_it_states(
+        tmp_path, config_for, hash_type):
+    config = config_for(tmp_path)
     config["manifest_hash_type"] = hash_type
     assert_every_hash_is(oca_entry.pack_oca_bundle(config), hash_type)
 
 
-def test_an_unsigned_bundle_is_hashed_with_sha2_256_when_it_states_none(tmp_path):
-    assert_every_hash_is(oca_entry.pack_oca_bundle(unsigned_config(tmp_path)), SHA2_256)
+@pytest.mark.parametrize("config_for", NO_CLASSICAL_SIGNATURE)
+def test_a_bundle_with_no_classical_signature_is_hashed_with_sha2_256_when_it_states_none(
+        tmp_path, config_for):
+    assert_every_hash_is(oca_entry.pack_oca_bundle(config_for(tmp_path)), SHA2_256)
 
 
+@pytest.mark.parametrize("hash_type", [SHA2_256, SHA2_384])
+def test_an_ml_dsa_signature_is_over_the_region_whichever_hash_it_states(tmp_path, hash_type):
+    """ML-DSA-87 signs the signed region itself. The hash a config states
+    changes the hash fields inside that region, and the signature covers them:
+    it does not verify over the region relabelled to the other hash."""
+    config = ml_dsa_config(tmp_path)
+    config["manifest_hash_type"] = hash_type
+    body = body_of(oca_entry.pack_oca_bundle(config))
+    assert body[oca_consts.OFF_SECURE_BOOT_CONTROL] == 0x05
+    assert pqc_signature_valid(body)
+
+    relabelled = bytearray(signed_region(body))
+    relabelled[oca_consts.OFF_MANIFEST_HASH_TYPE] = SHA2_256 + SHA2_384 - hash_type
+    assert not pqc_signature_valid(body, region=bytes(relabelled))
+
+
+@pytest.mark.parametrize("config_for", NO_CLASSICAL_SIGNATURE)
 @pytest.mark.parametrize("manifest, payload", [(SHA2_256, SHA2_384), (SHA2_384, SHA2_256)])
-def test_a_payload_hash_other_than_the_manifests_is_refused(tmp_path, manifest, payload):
-    config = unsigned_config(tmp_path)
+def test_a_payload_hash_other_than_the_manifests_is_refused(tmp_path, config_for, manifest,
+                                                            payload):
+    """The refusal names the field and gives the value that would be accepted,
+    the manifest's."""
+    config = config_for(tmp_path)
     config["manifest_hash_type"] = manifest
     config["payload_hash_type"] = payload
     with pytest.raises(OcaConfigError) as refused:
         oca_entry.pack_oca_bundle(config)
     assert refused.value.field_name == "payload_hash_type"
+    assert f"Remove payload_hash_type, or set it to {manifest:#04x}" in str(refused.value)
 
 
 def test_a_payload_hash_stated_alone_must_be_the_manifests(tmp_path):
@@ -182,16 +245,37 @@ def test_a_payload_hash_stated_alone_must_be_the_manifests(tmp_path):
     with pytest.raises(OcaConfigError) as refused:
         oca_entry.pack_oca_bundle(config)
     assert refused.value.field_name == "payload_hash_type"
+    assert "Remove payload_hash_type, or set it to 0x01" in str(refused.value)
 
 
 @pytest.mark.parametrize("name", ["manifest_hash_type", "payload_hash_type"])
-@pytest.mark.parametrize("hash_type", [0x00, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09])
-def test_a_hash_the_packer_does_not_write_is_refused(tmp_path, name, hash_type):
+@pytest.mark.parametrize("hash_type", [0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+def test_a_hash_the_format_defines_and_the_packer_does_not_write_is_deferred(
+        tmp_path, name, hash_type):
     config = unsigned_config(tmp_path)
     config[name] = hash_type
     with pytest.raises(OcaConfigError) as refused:
         oca_entry.pack_oca_bundle(config)
     assert refused.value.field_name == name
+    assert refused.value.deferred_feature == "Hash algorithms beyond SHA2-256 and SHA2-384"
+    assert "reserves" not in str(refused.value)
+
+
+@pytest.mark.parametrize("name", ["manifest_hash_type", "payload_hash_type"])
+@pytest.mark.parametrize("hash_type", [0x00, 0x09, 0x10, 0xFF, 0x100])
+def test_a_hash_type_the_format_reserves_is_refused_as_reserved(tmp_path, name, hash_type):
+    """A value the format reserves is not a feature to wait for. The refusal
+    says it is reserved and gives the values the packer writes, where a hash
+    the format defines and the packer does not write is a deferred feature."""
+    config = unsigned_config(tmp_path)
+    config[name] = hash_type
+    with pytest.raises(OcaConfigError) as refused:
+        oca_entry.pack_oca_bundle(config)
+    assert refused.value.field_name == name
+    assert refused.value.deferred_feature is None
+    message = str(refused.value)
+    assert "reserves every other value" in message and "deferred" not in message
+    assert "0x01 (SHA2-256) and 0x02 (SHA2-384)" in message
 
 
 def encrypted_config(tmp_path, signature_type, key_file):
@@ -250,3 +334,16 @@ def test_the_signature_types_and_the_hash_table_agree():
     assert set(oca_consts.CLASSIC_SIGNATURE_HASH_TYPES) == set(oca_consts.CLASSIC_SIGNING_TYPES)
     assert set(oca_consts.CLASSIC_SIGNATURE_HASH_TYPES.values()) <= written
     assert written == set(HASHLIB)
+
+
+def test_a_classical_types_hash_is_the_digest_its_signing_scheme_signs():
+    """The hash a classical type's bundle is written with is read from the
+    signing layer's scheme for the type, so the two cannot name different
+    hashes. The values are the format's."""
+    for oca_type, signing_type in oca_consts.CLASSIC_SIGNING_TYPES.items():
+        signed_digest = SIGNATURE_SCHEMES[signing_type].hash_algorithm
+        hash_type = oca_consts.CLASSIC_SIGNATURE_HASH_TYPES[oca_type]
+        assert HASHLIB[hash_type]().name == signed_digest.name
+        assert oca_consts.hash_digest_size(hash_type) == signed_digest.digest_size
+    assert oca_consts.CLASSIC_SIGNATURE_HASH_TYPES == {
+        0x01: SHA2_256, 0x05: SHA2_256, 0x06: SHA2_384}

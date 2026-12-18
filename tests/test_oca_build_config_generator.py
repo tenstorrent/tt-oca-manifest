@@ -212,6 +212,7 @@ def test_every_algorithm_is_listed_by_its_format_code():
     assert {s.code for s in gen_config.PQC_SIGNATURES} == {
         0x31, 0x32, 0x33, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56}
     assert {s.code for s in gen_config.HASHES} == set(range(0x01, 0x09))
+    assert {s.code for s in gen_config.HASHES} == set(oca_constants.FORMAT_HASH_TYPES)
     assert {s.code for s in gen_config.CIPHERS} == {
         0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x11, 0x12}
     assert {s.code for s in gen_config.KDFS} == set(range(0x0000, 0x0009))
@@ -243,10 +244,10 @@ def test_a_build_that_declares_secure_boot_disabled_needs_only_a_hash():
 
 
 @pytest.mark.parametrize("enabled, named", [
-    pytest.param({"ecdsa": "true"},
+    pytest.param({"ecdsa_p256": "true"},
                  "signature_classic.ecdsa_p256_sha256 enables one; turn it",
                  id="one"),
-    pytest.param({"rsa": "true", "ecdsa": "true"},
+    pytest.param({"rsa": "true", "ecdsa_p256": "true"},
                  "signature_classic.rsa_3072_pkcs1v15_sha256, "
                  "signature_classic.ecdsa_p256_sha256 enable them; turn them",
                  id="two"),
@@ -271,7 +272,7 @@ def test_a_build_that_declares_secure_boot_disabled_decrypts_nothing():
 
 
 def test_one_signature_algorithm_is_enough():
-    text = config_text(rsa="false", ecdsa="false", ecdsa_p384="false", der_rsa="false",
+    text = config_text(rsa="false", ecdsa_p256="false", ecdsa_p384="false", der_rsa="false",
                        der_ecdsa="false")
     assert problems_for(text) == []
 
@@ -285,7 +286,7 @@ def test_a_pqc_signature_needs_the_pqc_variant():
 @pytest.mark.parametrize("changes, problem", [
     ({"rsa": "false"},
      "der.rsa_public_key needs signature_classic.rsa_3072_pkcs1v15_sha256 enabled"),
-    ({"ecdsa": "false", "ecdsa_p384": "false"},
+    ({"ecdsa_p256": "false", "ecdsa_p384": "false"},
      "der.ecdsa_signature needs one of signature_classic.ecdsa_p256_sha256, "
      "signature_classic.ecdsa_p384_sha384 enabled"),
 ], ids=["rsa", "ecdsa"])
@@ -295,7 +296,7 @@ def test_a_der_encoding_needs_an_algorithm_of_its_family(changes, problem):
     assert problems_for(config_text(**changes)) == [problem]
 
 
-@pytest.mark.parametrize("turned_off", ["ecdsa", "ecdsa_p384"])
+@pytest.mark.parametrize("turned_off", ["ecdsa_p256", "ecdsa_p384"])
 def test_a_der_encoding_needs_only_one_algorithm_of_its_family(turned_off):
     assert problems_for(config_text(**{turned_off: "false"})) == []
 
@@ -851,13 +852,13 @@ def test_the_shipped_configurations_draw_no_note(name):
 
 @pytest.mark.parametrize("signature, hash_off, named", [
     ("rsa", "sha2_256", "RSA-3072, RSASSA-PKCS1-v1_5, SHA-256 with SHA2-256"),
-    ("ecdsa", "sha2_256", "ECDSA P-256, SHA-256 with SHA2-256"),
+    ("ecdsa_p256", "sha2_256", "ECDSA P-256, SHA-256 with SHA2-256"),
     ("ecdsa_p384", "sha2_384", "ECDSA P-384, SHA-384 with SHA2-384"),
 ])
 def test_a_signature_enabled_without_its_hash_draws_a_note(tmp_path, signature, hash_off, named):
     """Such a build is valid, and refuses every bundle the packer signs with
     that algorithm, so the generator says so by name."""
-    only = {name: "false" for name in ("rsa", "ecdsa", "ecdsa_p384") if name != signature}
+    only = {name: "false" for name in ("rsa", "ecdsa_p256", "ecdsa_p384") if name != signature}
     only.update({"der_rsa": "false", "der_ecdsa": "false", "kdf": "false", "aes_128": "false",
                  "aes_256": "false", "preshared": "false", hash_off: "false"})
     notes = notes_for(tmp_path, config_text(**only))
@@ -867,7 +868,7 @@ def test_a_signature_enabled_without_its_hash_draws_a_note(tmp_path, signature, 
 
 
 def test_a_signature_with_its_hash_draws_no_note_when_the_other_hash_is_off(tmp_path):
-    assert notes_for(tmp_path, config_text(rsa="false", ecdsa="false", der_rsa="false",
+    assert notes_for(tmp_path, config_text(rsa="false", ecdsa_p256="false", der_rsa="false",
                                            kdf="false", aes_128="false", aes_256="false",
                                            preshared="false", sha2_256="false")) == []
 
@@ -875,7 +876,7 @@ def test_a_signature_with_its_hash_draws_no_note_when_the_other_hash_is_off(tmp_
 def test_payload_encryption_without_sha2_256_draws_a_note(tmp_path):
     """[hash] does not reach the key derivation, which is HMAC-SHA-256
     whatever hash the manifest names."""
-    notes = notes_for(tmp_path, config_text(rsa="false", ecdsa="false", der_rsa="false",
+    notes = notes_for(tmp_path, config_text(rsa="false", ecdsa_p256="false", der_rsa="false",
                                             sha2_256="false"))
     assert len(notes) == 1
     assert notes[0].startswith("encryption_kdf.sp800_108_hmac_sha256 is on and "
@@ -892,7 +893,7 @@ def test_the_signature_hashes_are_the_packers():
 
 
 def test_a_note_is_printed_when_the_header_is_written_and_fails_nothing(tmp_path, capsys):
-    config = write_config(tmp_path, config_text(rsa="false", ecdsa="false", der_rsa="false",
+    config = write_config(tmp_path, config_text(rsa="false", ecdsa_p256="false", der_rsa="false",
                                                 sha2_256="false"))
     out = tmp_path / "gen" / "oca_config.h"
     assert gen_config.main(["--config", config, "--out", str(out)]) == 0

@@ -144,8 +144,8 @@ oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t enco
 #endif
 
 /**
- * @brief What every byte of a manifest digest buffer holds until the hash
- *        callback writes it.
+ * @brief What every byte of a digest buffer holds until the hash callback
+ *        writes it.
  *
  * Not zero. A verifier handed this value in place of a digest refuses the
  * signature, where ECDSA accepts a signature forged for an all-zero digest
@@ -156,16 +156,22 @@ oca_result_t oca_encoding_status(oca_key_algorithm_t family, oca_encoding_t enco
 /**
  * @brief Mark a digest buffer as not yet written.
  *
+ * Every digest buffer is marked before the hash callback is asked to fill it.
+ * A callback that reports success without writing then leaves this value, and
+ * not the digest the buffer held before.
+ *
  * Stored through a volatile pointer, so the compiler neither drops the stores
  * as dead before the callback's own, nor turns the loop into a memset() call
  * this freestanding library does not provide.
  *
- * @param[out] digest  A buffer of OCA_MANIFEST_DIGEST_BUFFER_SIZE bytes.
+ * @param[out] digest  The buffer.
+ * @param[in]  size    Its size in bytes: the whole buffer, whatever digest
+ *                     the callback is then asked for.
  */
-static inline void oca_digest_mark_unwritten(uint8_t *digest)
+static inline void oca_digest_mark_unwritten(uint8_t *digest, size_t size)
 {
     volatile uint8_t *out = digest;
-    for (size_t i = 0u; i < OCA_MANIFEST_DIGEST_BUFFER_SIZE; ++i) {
+    for (size_t i = 0u; i < size; ++i) {
         out[i] = OCA_DIGEST_UNWRITTEN_BYTE;
     }
 }

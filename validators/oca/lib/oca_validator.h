@@ -686,9 +686,12 @@ typedef struct oca_validation_context {
      *  the digest of another signed manifest, and a digest a signature can be
      *  forged for. So oca_validation_context_init() and
      *  oca_check_manifest_hash() fill the buffer with a fixed non-zero byte
-     *  before the callback writes it, and oca_check_signature() never hands
-     *  over a digest that is all zero. It hands a digest over only for the
-     *  body it was computed from, and only once.
+     *  before the callback writes it, and oca_check_signature() hands the
+     *  digest over only under the conditions it states.
+     *
+     *  A build without secure boot has no verifier to hand it to. There the
+     *  buffer is only where the hash callback writes, and no hash type or
+     *  body is ever recorded for it.
      *
      *  Meaningful only while `manifest_digest_type` names a hash. */
     uint8_t manifest_digest[OCA_MANIFEST_DIGEST_BUFFER_SIZE];
@@ -704,10 +707,11 @@ typedef struct oca_validation_context {
     /** The body `manifest_digest` was computed from: the pointer
      *  oca_check_manifest_hash() was given. NULL while no digest is recorded.
      *
-     *  oca_check_signature() hands the digest over only when it is given this
-     *  same pointer. Set and cleared with `manifest_digest_type`. It names
-     *  where the bytes were, not what they were: a buffer rewritten between
-     *  the two checks is not noticed here. */
+     *  oca_check_signature() compares it with the pointer it is given, one of
+     *  the conditions it states for handing the digest over. Set and cleared
+     *  with `manifest_digest_type`. It names where the bytes were, not what
+     *  they were: a buffer rewritten between the two checks is not noticed
+     *  here. */
     const uint8_t *manifest_digest_body;
 } oca_validation_context_t;
 
@@ -722,9 +726,9 @@ typedef struct oca_validation_context {
  *                  including `secure_boot_determined` — a reset context is one
  *                  no determination has settled, which is why every check that
  *                  consumes the determination refuses one. No digest is
- *                  recorded, no body is named for one, and the digest buffer
- *                  is filled with a fixed non-zero byte. NULL is tolerated and
- *                  does nothing.
+ *                  recorded and no body is named for one. In a build with
+ *                  secure boot the digest buffer is filled with a fixed
+ *                  non-zero byte. NULL is tolerated and does nothing.
  */
 void oca_validation_context_init(oca_validation_context_t *ctx);
 
@@ -1242,15 +1246,18 @@ struct oca_callbacks {
      * digest of the earlier message. Clear the engine's result once it is
      * read, and tie its completion to the operation in hand.
      *
+     * Every digest buffer holds a fixed non-zero byte when the callback is
+     * handed it. A callback that reports success without writing leaves that
+     * value to be compared, and not a digest computed earlier.
+     *
      * @param[in]  type        Which digest to compute: the manifest's
      *                         manifest_hash_type or payload_hash_type.
      * @param[in]  msg         Bytes to digest.
      * @param[in]  msg_len     Length of @p msg. May be zero.
      * @param[out] out_digest  Receives exactly @p digest_len bytes, and never
      *                         more. For the manifest hash it is a buffer of
-     *                         OCA_MANIFEST_DIGEST_BUFFER_SIZE bytes, which is
-     *                         in the caller's validation context when the
-     *                         check was given one.
+     *                         OCA_MANIFEST_DIGEST_BUFFER_SIZE bytes, in the
+     *                         validation context the check was given.
      * @param[in]  digest_len  The digest size of @p type.
      * @retval OCA_OK                        Digest written.
      * @retval OCA_FAIL_CALLBACK_UNAVAILABLE No implementation is wired for
@@ -2268,26 +2275,29 @@ oca_result_t oca_check_demotion_control(const uint8_t *body);
  * decode wrong out of the damaged bytes, and hardware-identity callbacks are
  * not spent on it.
  *
- * The digest the callback computes is kept in @p ctx, and
+ * The digest is computed in @p ctx, which is therefore required.
  * oca_check_signature() hands it to the verifier when it is the digest the
- * signature is over, so the signed region is hashed once.
+ * signature is over, so the signed region is hashed once. A build without
+ * secure boot computes the digest in the same place and records nothing
+ * about it.
  *
  * @param[in]  body  Whole variant body. See the length contract above.
  * @param[in]  cb    Callback table; cb->hash is required.
  * @param[out] ctx   The callback writes the digest here. Its hash type and
  *                   @p body are recorded with it once the digest has matched.
  *                   A record it already held is cleared first, so a check that
- *                   refuses leaves none. May be NULL: the digest is then not
- *                   kept, and the verifier is handed none.
+ *                   refuses leaves none.
  * @retval OCA_OK                          Recomputed digest matches.
- * @retval OCA_FAIL_INVALID_ARG            @p body or @p cb was NULL.
+ * @retval OCA_FAIL_INVALID_ARG            @p body or @p ctx was NULL.
  * @retval OCA_FAIL_ALGORITHM_NOT_ENABLED  manifest_hash_type names a digest
  *                                         this build does not enable. Refused
  *                                         before hashing.
  * @retval OCA_FAIL_ALGORITHM_RESERVED     manifest_hash_type holds a value the
  *                                         format reserves, refused likewise.
  * @retval OCA_FAIL_MANIFEST_HASH          Digest mismatch.
- * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   cb->hash is NULL or unavailable.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   @p cb or cb->hash is NULL, or the
+ *                                         callback could not compute the
+ *                                         digest.
  * @return Otherwise the magic or variant failure from resolving @p body.
  *
  * @warning NOT a trust boundary. The expected digest lives in the manifest's

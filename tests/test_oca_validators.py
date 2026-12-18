@@ -145,17 +145,6 @@ def test_supported_signature_types_not_rejected_by_deferred_check(tmp_path):
             pass
 
 
-@pytest.mark.parametrize("field", ["manifest_hash_type", "payload_hash_type"])
-@pytest.mark.parametrize("hash_type", [0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
-def test_unsupported_hash_algorithm_rejected(tmp_path, field, hash_type):
-    cfg = _base_config(tmp_path)
-    cfg[field] = hash_type
-    with pytest.raises(OcaConfigError) as exc:
-        oca_entry.pack_oca_bundle(cfg)
-    assert exc.value.deferred_feature == "Hash algorithms beyond SHA2-256 and SHA2-384"
-    assert exc.value.field_name == field
-
-
 def test_hsm_signing_authority_rejected(tmp_path):
     cfg = _base_config(tmp_path)
     cfg["secure_boot"] = 1
