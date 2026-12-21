@@ -33,6 +33,7 @@ env:
     tests/test_oca_build_config_makefile.py
     tests/test_oca_build_config_matrix.py
     tests/test_oca_build_guard.py
+    tests/test_oca_c_undefined_symbols.py
     tests/test_oca_callback_layout.py
     tests/test_oca_decrypt_input_source.py
     tests/test_oca_hash_row_size.py
@@ -295,8 +296,9 @@ jobs:
   # pointers and size_t are 32 bits and an enum can be smaller than an int,
   # which a host build never shows. This job builds every configuration for
   # 32-bit RISC-V with -fshort-enums. Warnings are errors, so any warning fails
-  # the job. Nothing is linked or run, because that needs an integrator's
-  # callbacks.
+  # the job. Nothing is run, because that needs an integrator's callbacks, and
+  # nothing is linked. Each archive is checked instead for what a consumer's
+  # link would refuse: a symbol it refers to and does not define.
   cross-build:
     name: C validator library (rv32, short enums)
     runs-on: ubuntu-26.04
@@ -315,6 +317,13 @@ jobs:
 
       # Each archive must hold one 32-bit RISC-V object for each library source.
       # A leftover host object or a skipped source fails the check.
+      #
+      # Each archive must also define every symbol it refers to. A consumer is
+      # not required to link a C standard library or compiler runtime, and a
+      # compiler can call either without the source saying so: memcpy for a
+      # structure copied whole, __umoddi3 for a 64-bit remainder on this
+      # target. The host builds are 64-bit and link a C library, so they do not
+      # show such a call.
       - name: Build every configuration for rv32 with short enums
         run: |
           cross=riscv64-unknown-elf
@@ -335,5 +344,7 @@ jobs:
               echo "::error::$name: $members members, $elf32 ELF32, $riscv RISC-V; expected $sources of each"
               exit 1
             fi
+            python3 validators/oca/lib/scripts/check_undefined_symbols.py --nm $cross-nm "$archive" \
+              || { echo "::error::$name: the archive did not pass check_undefined_symbols.py"; exit 1; }
             echo "$name: $sources rv32 objects, $($cross-size -t "$archive" | tail -n 1 | awk '{print $4}') bytes"
           done

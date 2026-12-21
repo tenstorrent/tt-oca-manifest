@@ -30,6 +30,7 @@ validators/oca/
 │   ├── oca_config_check.h  # refuses a missing, malformed or wrong-version oca_config.h
 │   ├── ...                 # per-format decoders
 │   └── scripts/
+│       ├── check_undefined_symbols.py  # lists what a built library needs from outside itself
 │       ├── gen_config.py   # generates oca_config.h from a build configuration
 │       └── sync_layout.py  # drift check against src/oca/constants.py
 └── test/              # host harness (NEVER ship to silicon)
@@ -66,6 +67,25 @@ make lib CC=riscv64-unknown-elf-gcc AR=riscv64-unknown-elf-ar \
 
 Only `lib` builds for a target. The CLI and the unit tests run on the host, so
 they need a host compiler.
+
+The validation library is intended to be useful totally stand-alone. A
+consumer is not required to link a C standard library or compiler runtime, so
+a target build must define every function or symbol it calls. A compiler can
+add a call the source does not name: `memcpy` for a structure copied whole,
+`__umoddi3` for a 64-bit remainder on a 32-bit target. A host build, which is
+64-bit and links a C library, does not show it.
+`lib/scripts/check_undefined_symbols.py` lists each symbol the built objects
+refer to and none of them defines, with the object that refers to it. CI runs
+it on every rv32 archive:
+
+```
+python3 lib/scripts/check_undefined_symbols.py --nm riscv64-unknown-elf-nm \
+    build/lib/liboca_validator.a
+```
+
+Which calls a compiler makes depends on the compiler and its flags. Run the
+script on your own build's objects, with your toolchain's `nm`, to check the
+build you ship.
 
 ### Build configuration
 
@@ -178,7 +198,7 @@ Expected `make check` output (tail) — every unit test + every fixture
 round-trip passes:
 
 ```
-351/351 passed
+352/352 passed
 PASS: all_constraints
 PASS: basic
 PASS: control_plane

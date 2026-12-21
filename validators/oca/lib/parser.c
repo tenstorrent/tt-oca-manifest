@@ -394,7 +394,10 @@ oca_result_t oca_check_class_description(const uint8_t *body,
         if (v->len_pqc_signature == 0u) {
             return OCA_FAIL_SIGNATURE_CLASS_CONTROL;
         }
-        const class_description_t pqc = {
+        /* static, so the table is read where it is stored. A compiler copies
+         * an automatic one onto the stack, and may turn that into a memcpy()
+         * call this freestanding library does not provide. */
+        static const class_description_t pqc = {
             .family                  = OCA_KEY_ALGO_PQC,
             .off_type                = OCA_PQC_OFF_SIGNATURE_TYPE,
             .off_signature_encoding  = OCA_PQC_OFF_SIGNATURE_ENCODING,

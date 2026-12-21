@@ -1903,6 +1903,45 @@ TEST(test_payload_decrypt_failure)
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
 }
 
+/* The ciphertext digest matches and the decryption callback succeeds, so
+ * only the library's own checks can refuse the bundle. ct_len is at most one
+ * AES block more than ENC_CT_LEN, which is the room buf has.
+ * g_fx.decrypt_calls is left holding how many times the callback ran. */
+static oca_result_t check_encrypted_payload_of_length(size_t ct_len)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN + OCA_AES_BLOCK_SIZE];
+    uint8_t ph[32]; memset(ph, 0x5A, 32);
+    uint8_t chain[32]; memset(chain, 0, 32);
+    build_encrypted_bundle_len(buf, ct_len, ph, chain);
+    build_plaintext_toc();
+
+    payload_hash_ctx_init(buf + OCA_CLASSIC_BODY_SIZE, true, 0x5A);
+    g_fx.ciphertext_len = ct_len;
+    oca_callbacks_t cb;
+    payload_cb(&cb, decrypt_ok);
+
+    g_fx.decrypt_calls = 0;
+    return oca_check_payload(buf, OCA_CLASSIC_BODY_SIZE + ct_len, &cb, &g_authenticated,
+                             NULL);
+}
+
+/* A block cipher's ciphertext is a whole number of blocks, and any other
+ * length is refused before the decryption callback is called. ENC_CT_LEN is
+ * a whole number of AES blocks, so it is decrypted. */
+TEST(test_payload_ciphertext_not_whole_blocks_is_refused)
+{
+    static const size_t part_blocks[] = {
+        ENC_CT_LEN - (OCA_AES_BLOCK_SIZE - 1u), ENC_CT_LEN - 1u,
+        ENC_CT_LEN + 1u, ENC_CT_LEN + (OCA_AES_BLOCK_SIZE - 1u),
+    };
+    for (size_t i = 0u; i < sizeof part_blocks / sizeof part_blocks[0]; i++) {
+        ASSERT_EQ_INT(check_encrypted_payload_of_length(part_blocks[i]), OCA_FAIL_DECRYPT);
+        ASSERT_EQ_INT(g_fx.decrypt_calls, 0);
+    }
+    ASSERT_EQ_INT(check_encrypted_payload_of_length(ENC_CT_LEN), OCA_OK);
+    ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
+}
+
 /* ------------------------------------------------------------------ */
 /* The decryption callback's declared inputs                          */
 /*                                                                    */
@@ -9217,6 +9256,8 @@ int main(int argc, char **argv)
     RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
                 test_payload_without_a_hash_callback_is_unavailable);
     RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128, test_payload_decrypt_failure);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
+                test_payload_ciphertext_not_whole_blocks_is_refused);
     RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128, test_payload_chain_mismatch);
     RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128, test_payload_happy_path);
 
