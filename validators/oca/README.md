@@ -178,7 +178,7 @@ Expected `make check` output (tail) — every unit test + every fixture
 round-trip passes:
 
 ```
-351/351 passed
+352/352 passed
 PASS: all_constraints
 PASS: basic
 PASS: control_plane
