@@ -30,6 +30,12 @@ hardware-identity readers), populate an `oca_callbacks_t`, and call one of the
 two entry points below. The library reads the magic bytes itself and routes to
 the appropriate format handler; the integrator never picks a variant.
 
+The library refers to no symbol outside itself, so you are not required to
+link a C standard library or compiler runtime. A compiler can still add a call
+into either for your target and flags.
+`lib/scripts/check_undefined_symbols.py`, run on your build's objects with
+your toolchain's `nm`, lists any it added; see [README.md](README.md#build).
+
 One exception, for convenience rather than necessity: the two secure-boot
 reporters answer in `oca_secure_bool_t`, and a translation unit that implements
 only those — a fuse-read shim, a life-cycle accessor, a board file — can include

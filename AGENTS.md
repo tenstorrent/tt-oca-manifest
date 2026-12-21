@@ -81,7 +81,7 @@ future variants slot in under `lib/` without a build-system fork.
 | `src/oca/` | The OCA producer: `entry.py` (`pack_oca_bundle`), `constants.py` (layout source of truth), `validators.py` (config validation), `combined.py` (multi-bank assembly), plus manifest/TOC/payload/encryption/constraint builders |
 | `src/manifest_signing.py` | The signing abstraction — `local`, `aws`, `hsm` — that every signing operation goes through |
 | `validators/oca/lib/` | The freestanding C validator library. **This is the directory a target firmware project vendors** |
-| `validators/oca/lib/scripts/` | `gen_config.py`, which generates the build configuration header, and the drift and documentation checkers pytest drives: `sync_layout.py`, `check_doc_comments.py`, `check_retval_docs.py`, `check_object_equivalence.py` |
+| `validators/oca/lib/scripts/` | `gen_config.py`, which generates the build configuration header, and the drift and documentation checkers pytest drives: `sync_layout.py`, `check_doc_comments.py`, `check_retval_docs.py`, `check_object_equivalence.py`. Also `check_undefined_symbols.py`, which CI runs on the library built for a 32-bit target |
 | `validators/oca/test/` | Host harness — the `oca-validate` CLI, the in-tree C unit tests, and the fixture configs. **Never shipped to silicon** |
 | `tests/` | The pytest suite: OCA producer, signing, and the C-validator integration and drift gates |
 | `tests/signing_keys/` | Development test keys **only**. Never production |
@@ -125,7 +125,11 @@ rather than fail when it is absent:
   `COMPILER_TESTS` in `.github/workflows/ci.yml`; a test file that imports
   `oca_fixtures.toolchain` must be on that list, and `tests/test_oca_fixtures_toolchain.py`
   fails until it is. CI also builds the library for 32-bit RISC-V with `-fshort-enums`, as
-  `validators/oca/README.md`, "Build", shows
+  `validators/oca/README.md`, "Build", shows, and runs
+  `lib/scripts/check_undefined_symbols.py` on each archive, which fails when the library
+  refers to a symbol it does not define. That check needs the target's compiler, so no
+  pytest run makes it; `tests/test_oca_c_undefined_symbols.py` tests the script and fails
+  if the CI step is removed
 - OpenSSL **3.5 or later** development headers, discovered via `pkg-config` (macOS:
   `brew install openssl@3`; Debian 13+ or Ubuntu 26.04+: `apt install libssl-dev pkg-config`).
   The CLI verifies ML-DSA-87, which OpenSSL provides from 3.5. With an older OpenSSL the CLI
@@ -682,6 +686,7 @@ Keep pull requests focused; unrelated changes belong in separate ones. Branch na
 | A green run with far fewer tests than expected | A missing toolchain turned gates into skips. Confirm `make`, `pkg-config`, `cmake`, `ninja` and a non-1.9.8 doxygen are present |
 | `make check` succeeds but validated nothing | A "nothing to build" path. Look for `skipping archive`, `skipping link`, `no fixtures yet`, and for two `N/N passed` summaries |
 | A setting change has no effect on the built binary | Objects were reused across the change. Check `build/lib/.cflags` and `build/gen/oca_config.h`, or clean. GNU Make 3.81 compares timestamps to the whole second, so a script that switches configurations within one second can hit this; use GNU Make 4 |
+| CI's rv32 job fails with `needs memcpy`, `needs __umoddi3` or another symbol, or a consumer's link fails with an undefined reference to one | The compiler turned library code into a call to a function the library does not define, and a consumer is not required to link a C standard library or compiler runtime. The host builds do not show such a call. `lib/scripts/check_undefined_symbols.py` names the object, and its docstring says which code becomes a call and what to write instead; `validators/oca/README.md`, "Build", shows how to run it |
 | The library fails to compile with `oca_config.h not found`, or an `#error` naming a configuration key | The build configuration header was not generated, or a setting was passed with `-D`. Build through the Makefile, or run `lib/scripts/gen_config.py` and put its output directory on the include path; set the key in the configuration file instead of the `-D` |
 | A link fails with an undefined reference to `oca_build_guard_...` | A file was compiled against a different `oca_config.h` from the library's — stale or another board's. The name spells that file's settings; compare it with the guard the library defines (`nm`) and build both from one header. A program that includes the header but never links the library defines `OCA_BUILD_GUARD_OMIT` before including it |
 | The compile stops with `oca_config.h states settings its portfolio digest was not computed from` or `...a portfolio ID that is not the first 32 bits of its digest` | The generated header was edited by hand, so its settings, digest and ID no longer agree with the seal the generator wrote. Change the configuration file and regenerate instead. Every build failing it after a setting was added means the setting is in `SETTINGS` but not yet in `OCA_BUILD_GUARD_NAME()` |
