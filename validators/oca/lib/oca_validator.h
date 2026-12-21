@@ -280,6 +280,11 @@ enum oca_result {
      *  not secure. Neither cause is a state in which to decide whether to verify
      *  a signature.
      *
+     *  The record of skipped signatures is confirmed the same way.
+     *  oca_check_signature() reads the device's signature class revocation
+     *  again before it leaves a signature unverified, and returns this when
+     *  the device no longer reports what the posture check recorded.
+     *
      *  Escalate rather than retry: a retry that succeeds has not established that
      *  the first answer was wrong. */
     OCA_FAIL_SECURE_BOOT_STATE_CHANGED  = 32,
@@ -358,10 +363,15 @@ enum oca_result {
      *  disabled.
      *
      *  The device-stored signature_class_revoke state disables algorithm
-     *  classes — each by its own bit, or a whole group by its intact group
-     *  code. This reports an enforced class whose signature_type falls in a
-     *  disabled class: the algorithm is no longer trusted at all, whatever key
-     *  signed with it. */
+     *  classes, each by its own bit, and whole groups, each by its intact
+     *  group code. This reports an enforced class whose signature_type falls
+     *  in a class disabled by its own bit, while its group is not disabled.
+     *  The algorithm is no longer trusted at all, whatever key signed with it.
+     *
+     *  A signature of a disabled group is skipped, not refused: a hybrid
+     *  manifest is then verified by its other signature alone. A manifest
+     *  left with no signature to verify is refused with
+     *  OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE. */
     OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED = 38,
     /** The manifest names an algorithm the format defines but this build does
      *  not enable. Which algorithms a build accepts is its security portfolio,
@@ -399,7 +409,23 @@ enum oca_result {
      *  it on only when it handed that callback no digest. Distinct from
      *  OCA_FAIL_CALLBACK_UNAVAILABLE, which says no backend is wired for the
      *  algorithm. */
-    OCA_FAIL_SIGNATURE_DIGEST_REQUIRED  = 41
+    OCA_FAIL_SIGNATURE_DIGEST_REQUIRED  = 41,
+    /** Every signature this manifest declares belongs to a signature group the
+     *  device has disabled, so no signature is left to verify.
+     *
+     *  The device disables a whole group by storing its intact group code in
+     *  signature_class_revoke. A signature declared in a disabled group is
+     *  skipped, and a manifest must keep one declared signature that is not.
+     *  This reports a manifest that keeps none: a manifest whose only
+     *  signature is in a disabled group, and every manifest once the device
+     *  has disabled both groups.
+     *
+     *  Distinct from OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED, which reports one
+     *  algorithm class disabled by its own bit while its group stays enabled.
+     *  A manifest refused with this code is accepted only when it also
+     *  declares a signature of a group the device keeps. Once both groups are
+     *  disabled the device accepts no manifest under secure boot. */
+    OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE = 42
 };
 
 /**
@@ -561,7 +587,9 @@ enum oca_hash_type {
  * consumes it re-derives the determination immediately before acting and
  * requires the two to agree — see oca_secure_boot_confirm(). A record that has
  * gone stale, by fault or by an unstable reporter, fails the validation rather
- * than deciding it.
+ * than deciding it. The class enforcement words and the skip words are
+ * references on the same terms: each is confirmed, against the manifest or the
+ * device it was taken from, by the check that acts on it.
  *
  * @warning `secure_boot_enabled` and `secure_boot_authenticated` are
  *          INDEPENDENT. Reading one to infer the other defeats the point — see
@@ -662,6 +690,31 @@ typedef struct oca_validation_context {
      *  skipped the posture check cannot verify one that relies on a disabled
      *  algorithm, or lacks a demanded cohort. */
     oca_secure_bool_t secure_boot_posture_met;
+    /** The manifest declares a classical signature that is not verified,
+     *  because the device has disabled the whole classical group.
+     *
+     *  Set by oca_check_signature_posture(), and only when the classical class
+     *  is enforced and the device's signature class revocation holds the
+     *  intact classical group code. Read by oca_check_signature(), which does
+     *  not verify a class this records as skipped once the device confirms
+     *  the record.
+     *
+     *  A reference, as `secure_boot_enabled` is, and never enough on its own.
+     *  Before it acts on a skip, the signature check reads the device's class
+     *  revocation again and refuses a record the device does not confirm. It
+     *  then leaves the signature unverified only while this record and its
+     *  own word from that second read both hold the exact OCA_SECURE_TRUE
+     *  pattern. Its verdict requires the two to match, and the device's group
+     *  code to be intact. One corrupted word, here or there, cannot turn a
+     *  hybrid manifest into a single-signature one.
+     *
+     *  Only the verification is left out. The key of a skipped signature is
+     *  still authorized and still checked for revocation. */
+    oca_secure_bool_t secure_boot_skip_classic;
+    /** The manifest declares a PQC signature that is not verified, because the
+     *  device has disabled the whole PQC group. The PQC counterpart of
+     *  `secure_boot_skip_classic`, recorded on the same terms. */
+    oca_secure_bool_t secure_boot_skip_pqc;
     /** A signature check actually ran and passed. Set only after the verify
      *  callback returned OCA_OK, never optimistically ahead of the call. */
     oca_secure_bool_t secure_boot_authenticated;
@@ -1712,18 +1765,22 @@ struct oca_callbacks {
      * Which signature algorithm classes the device has disabled — a bit per
      * class, and a group code byte per group (0xCA classical, 0xAC PQC) that
      * disables the whole group — in the manifest field's layout.
-     * oca_check_signature_posture() reads it on every secure boot and refuses
-     * a manifest that relies on a disabled algorithm; the commit ORs a verified
-     * manifest's value into it. As with the cohort register, report the
-     * device's whole posture, and zeros on a part with none.
+     * oca_check_signature_posture() reads it on every secure boot. It refuses
+     * a manifest that relies on a disabled algorithm, and skips a signature
+     * whose whole group is disabled. oca_check_signature() reads it a second
+     * time before it leaves a skipped signature unverified, so the two reads
+     * must agree. The commit ORs a verified manifest's value into it. As with
+     * the cohort register, report the device's whole posture, and zeros on a
+     * part with none.
      *
      * Required under secure boot. Write all of @p out before returning OCA_OK;
-     * the posture check pre-fills it with every algorithm disabled, so a reader
-     * that does not write fails closed.
+     * each reader of it pre-fills @p out with every algorithm disabled and no
+     * group code, so a reader that does not write fails closed.
      *
      * @param[out] out       Receives the 8-byte little-endian register.
      * @retval OCA_OK  Register written to @p out.
-     * @return Any non-OK result fails the posture check or the commit.
+     * @return Any non-OK result fails the posture check, the signature check
+     *         or the commit.
      */
     oca_result_t (*get_signature_class_revoke)(
         uint8_t out[8]);
@@ -2346,28 +2403,48 @@ oca_result_t oca_check_manifest_hash(
  * the digest to a verifier, so a second call gets the region alone until the
  * hash check has run again.
  *
+ * The one exception to the AND is a class the posture check recorded as
+ * skipped, because the device has disabled its whole group. That class's
+ * signature is not verified, and the manifest is authenticated by the other
+ * class. Its key must still have been vouched for. Before a signature is left
+ * unverified, the device's signature class revocation is read again and must
+ * confirm the record. The record and that second read are then both needed
+ * wherever the skip is acted on: where the signature would be verified, and in
+ * the final verdict, which also needs the device's group code itself. A record
+ * that changes while the check runs fails the verdict. At least one class is
+ * always verified.
+ *
  * @param[in]     body  Whole variant body. See the length contract above.
  * @param[in]     cb    Callback table; cb->verify_signature is required under
- *                      secure boot — invoked once per enforced class, with the
- *                      blob's key_algorithm naming the family — and the
- *                      secure-boot reporters are consulted again here to
- *                      confirm the recorded determination.
+ *                      secure boot — invoked once per enforced class that is
+ *                      not skipped, with the blob's key_algorithm naming the
+ *                      family — and the secure-boot reporters are consulted
+ *                      again here to confirm the recorded determination.
+ *                      cb->get_signature_class_revoke is required when a
+ *                      class is recorded as skipped.
  * @param[in,out] ctx   Read for the determination, the enforcement, the
- *                      posture vouching, the per-class authorizations and the
- *                      recorded digest; written for the outcome.
+ *                      posture vouching, the skip record, the per-class
+ *                      authorizations and the recorded digest; written for the
+ *                      outcome.
  *                      secure_boot_authenticated is set to OCA_SECURE_TRUE only
- *                      AFTER every enforced class's verifier has returned
- *                      OCA_OK, never on the strength of one signature of a
- *                      hybrid pair — this is its sole writer. Must be a context
- *                      oca_determine_secure_boot() has settled; NULL, or one it
- *                      has not, is refused rather than treated as "not in
- *                      force".
- * @retval OCA_OK                          Every enforced signature verified,
- *                                         or secure boot is not in force.
+ *                      AFTER the verifier has returned OCA_OK for every
+ *                      enforced class that is not skipped, never on the
+ *                      strength of one signature of a hybrid pair while both
+ *                      groups are enabled — this is its sole writer. Must be a
+ *                      context oca_determine_secure_boot() has settled; NULL,
+ *                      or one it has not, is refused rather than treated as
+ *                      "not in force".
+ * @retval OCA_OK                          Every enforced signature that is not
+ *                                         skipped verified, or secure boot is
+ *                                         not in force.
  * @retval OCA_FAIL_INVALID_ARG            @p body was NULL.
- * @retval OCA_FAIL_SIGNATURE              A verification failed.
+ * @retval OCA_FAIL_SIGNATURE              A verification failed, or the
+ *                                         evidence for the verdict did not
+ *                                         agree, as when a skip record changes
+ *                                         while the check runs.
  * @retval OCA_FAIL_ROOT_KEY_UNAUTHORIZED  An enforced class's key was never
- *                                         vouched for by its anchor.
+ *                                         vouched for by its anchor, a skipped
+ *                                         class's included.
  * @retval OCA_FAIL_SIGNATURE_COHORT_REQUIRED  No posture check vouched for
  *                                         @p ctx — only reachable around
  *                                         oca_check_signature_posture().
@@ -2387,13 +2464,17 @@ oca_result_t oca_check_manifest_hash(
  *                                         padding is not zero. This and the
  *                                         two above are only reachable around
  *                                         oca_check_signing_description().
- * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   Verify callback missing under secure boot.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   Verify callback missing under secure
+ *                                         boot, or a class is recorded as
+ *                                         skipped and the class revocation
+ *                                         reader is missing or failed.
  * @retval OCA_FAIL_SIGNATURE_DIGEST_REQUIRED  A verifier was handed no digest
  *                                         and does not hash the region itself.
  * @retval OCA_FAIL_SECURE_BOOT_UNDETERMINED  @p ctx holds no determination.
  * @retval OCA_FAIL_SECURE_BOOT_STATE_CHANGED The live determination — or the
  *                                         recorded enforcement — no longer
- *                                         matches the manifest.
+ *                                         matches the manifest, or the device
+ *                                         does not confirm the skip record.
  * @return Otherwise the magic or variant failure from resolving @p body.
  */
 oca_result_t oca_check_signature(
@@ -2412,9 +2493,15 @@ oca_result_t oca_check_signature(
  * this boot:
  *
  *   - **Algorithm revocation.** Each enforced class's signature_type must not
- *     fall in an algorithm class the device has disabled, whether by that
- *     class's own bit or by its group's intact group code (0xCA classical,
- *     0xAC PQC). A partially set group-code byte disables nothing.
+ *     fall in an algorithm class the device has disabled by that class's own
+ *     bit.
+ *   - **Group disable.** A class whose whole group the device has disabled, by
+ *     the group's intact group code (0xCA classical, 0xAC PQC), is skipped
+ *     instead: its signature is not verified, and it is not a reason to
+ *     refuse. The group code decides when the class's own bit is set too. A
+ *     partially set group-code byte disables nothing. At least one enforced
+ *     class must be left to verify, so a manifest whose every signature is in
+ *     a disabled group is refused, with its own code.
  *   - **Cohort enforcement.** Each cohort the device demands of the ROOT key's
  *     signatures (the b[3:0] nibble) must be enforced by the manifest's
  *     secure_boot_control. A demand for a cohort whose whole group is disabled
@@ -2439,13 +2526,20 @@ oca_result_t oca_check_signature(
  *                      class bits before it is acted on, and written for the
  *                      outcome: secure_boot_posture_met is cleared on entry
  *                      and set to OCA_SECURE_TRUE only once the posture is met.
- *                      Must be a context oca_determine_secure_boot() has
- *                      settled; NULL, or one it has not, is refused.
+ *                      secure_boot_skip_classic and secure_boot_skip_pqc are
+ *                      cleared with it, and written before it to record each
+ *                      class skipped. Must be a context
+ *                      oca_determine_secure_boot() has settled; NULL, or one it
+ *                      has not, is refused.
  * @retval OCA_OK                              The manifest meets the device's
  *                                             posture, or secure boot is not in
  *                                             force.
  * @retval OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED An enforced class's algorithm is
- *                                             disabled on this device.
+ *                                             disabled by its own bit, and its
+ *                                             group is not disabled.
+ * @retval OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE Every enforced class is in
+ *                                             a disabled group, so no
+ *                                             signature is left to verify.
  * @retval OCA_FAIL_SIGNATURE_COHORT_REQUIRED  The device demands a cohort the
  *                                             manifest does not enforce.
  * @retval OCA_FAIL_ALGORITHM_RESERVED         An enforced class names a
@@ -3359,10 +3453,11 @@ oca_result_t oca_commit_security_state(
  * @retval OCA_FAIL_TRUNCATED      @p body_length is short of the variant body.
  * @retval OCA_FAIL_SECURE_BOOT_STATE_CHANGED  A secure-boot reporter stopped
  *                                 agreeing with the determination made for this
- *                                 validation.
+ *                                 validation, or the device's class revocation
+ *                                 stopped agreeing with a skip it recorded.
  * @return Otherwise the result of the first failing check, in the order listed
  *         above — any manifest-level code, from OCA_FAIL_MAGIC through
- *         OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED. Never a payload-stage code
+ *         OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE. Never a payload-stage code
  *         (OCA_FAIL_PAYLOAD_*, OCA_FAIL_DECRYPT, OCA_FAIL_NO_PROVISIONED_SECRET)
  *         or OCA_FAIL_SECURITY_STATE_UPDATE, which only the payload check and
  *         the commit return.

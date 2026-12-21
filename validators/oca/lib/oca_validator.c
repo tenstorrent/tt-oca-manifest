@@ -102,6 +102,8 @@ const char *oca_result_str(oca_result_t r)
         case OCA_FAIL_ALGORITHM_NOT_ENABLED:    return "ALGORITHM_NOT_ENABLED";
         case OCA_FAIL_ALGORITHM_RESERVED:       return "ALGORITHM_RESERVED";
         case OCA_FAIL_SIGNATURE_DIGEST_REQUIRED: return "SIGNATURE_DIGEST_REQUIRED";
+        case OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE:
+                                                return "SIGNATURE_NO_ALGORITHMS_AVAILABLE";
     }
     return "UNKNOWN";
 }
@@ -201,6 +203,8 @@ void oca_validation_context_init(oca_validation_context_t *ctx)
     ctx->secure_boot_key_authorized_classic  = OCA_SECURE_FALSE;
     ctx->secure_boot_key_authorized_pqc      = OCA_SECURE_FALSE;
     ctx->secure_boot_posture_met             = OCA_SECURE_FALSE;
+    ctx->secure_boot_skip_classic            = OCA_SECURE_FALSE;
+    ctx->secure_boot_skip_pqc                = OCA_SECURE_FALSE;
     ctx->secure_boot_authenticated           = OCA_SECURE_FALSE;
     ctx->secure_boot_device_disabled         = OCA_SECURE_FALSE;
     ctx->manifest_digest_type                = 0u;

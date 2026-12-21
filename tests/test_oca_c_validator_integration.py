@@ -150,7 +150,8 @@ def _run_cli_at(cli: str, args: list[str]) -> subprocess.CompletedProcess:
      "multi_image", "secure_rsa_e3", "secure_rsa_der", "secure_rsa_e3_der",
      "pqc_secure_mldsa", "pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "encrypted_aes_pqc_mldsa",
      "secure_ecdsa_p384", "secure_ecdsa_p384_der", "pqc_hybrid_ecdsa_p384",
-     "basic_sha384", "encrypted_aes_ecdsa_p384", "pqc_secure_mldsa_sha384"],
+     "basic_sha384", "encrypted_aes_ecdsa_p384", "pqc_secure_mldsa_sha384",
+     "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc"],
 )
 def test_cli_pass_for_each_fixture(fixture):
     bin_path = _pack_fixture(fixture)
@@ -2658,8 +2659,10 @@ def test_cli_non_secure_bundle_with_populated_signing_fields_validates(
 
 ML_DSA_87_KEY = os.path.join(PROJECT_ROOT, "tests", "signing_keys", "mldsa87_private_key.pem")
 MLDSA_FIXTURES = ["pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
-                  "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
-HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384"]
+                  "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+                  "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc"]
+HYBRID_FIXTURES = ["pqc_hybrid_rsa", "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+                   "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc"]
 
 _SIGNATURE_PQC_SPAN = slice(oca_constants.OFF_SIGNATURE_PQC,
                             oca_constants.OFF_SIGNATURE_PQC
@@ -3522,6 +3525,7 @@ _SIGNED_FIXTURES = [
     "encrypted_aes", "encrypted_aes_ecdsa_p384", "encrypted_aes_pqc", "encrypted_aes_pqc_mldsa",
     "pqc_secure_rsa", "pqc_secure_mldsa", "pqc_secure_mldsa_sha384", "pqc_hybrid_rsa",
     "pqc_hybrid_ecdsa", "pqc_hybrid_ecdsa_p384",
+    "pqc_hybrid_retire_classical", "pqc_hybrid_retire_pqc",
 ]
 
 # (fixture, the other hash): a classically signed bundle relabelled to the hash
@@ -3720,27 +3724,30 @@ def _run_with_posture(fixture: str, *, revoke: str = "0x0", cohort: str = "0x0",
                      "--signature-cohort-enforce", cohort, *extra])
 
 
-@pytest.mark.parametrize("fixture,revoke,refused", [
-    ("pqc_secure_mldsa", _ML_DSA_87_DISABLED, True),
-    ("pqc_hybrid_rsa", _ML_DSA_87_DISABLED, True),
-    ("pqc_secure_rsa", _ML_DSA_87_DISABLED, False),
-    ("secure_rsa", _RSA_3072_DISABLED, True),
-    ("secure_ecdsa", _RSA_3072_DISABLED, False),
-    ("secure_ecdsa", _P256_DISABLED, True),
-    ("pqc_hybrid_ecdsa", _P256_DISABLED, True),
-    ("secure_ecdsa", _P384_DISABLED, False),
-    ("secure_ecdsa_p384", _P384_DISABLED, True),
-    ("secure_ecdsa_p384", _P256_DISABLED, False),
-    ("pqc_hybrid_ecdsa_p384", _P384_DISABLED, True),
-    ("pqc_secure_mldsa", _PQC_GROUP_DISABLED, True),
-    ("pqc_secure_rsa", _PQC_GROUP_DISABLED, False),
-    ("pqc_secure_rsa", _CLASSICAL_GROUP_DISABLED, True),
-    ("pqc_secure_mldsa", _CLASSICAL_GROUP_DISABLED, False),
+@pytest.mark.parametrize("fixture,revoke,refusal", [
+    ("pqc_secure_mldsa", _ML_DSA_87_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("pqc_hybrid_rsa", _ML_DSA_87_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("pqc_secure_rsa", _ML_DSA_87_DISABLED, None),
+    ("secure_rsa", _RSA_3072_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("secure_ecdsa", _RSA_3072_DISABLED, None),
+    ("secure_ecdsa", _P256_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("pqc_hybrid_ecdsa", _P256_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("secure_ecdsa", _P384_DISABLED, None),
+    ("secure_ecdsa_p384", _P384_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("secure_ecdsa_p384", _P256_DISABLED, None),
+    ("pqc_hybrid_ecdsa_p384", _P384_DISABLED, "SIGNATURE_ALGORITHM_REVOKED"),
+    ("pqc_secure_mldsa", _PQC_GROUP_DISABLED, "SIGNATURE_NO_ALGORITHMS_AVAILABLE"),
+    ("pqc_secure_rsa", _PQC_GROUP_DISABLED, None),
+    ("pqc_secure_rsa", _CLASSICAL_GROUP_DISABLED, "SIGNATURE_NO_ALGORITHMS_AVAILABLE"),
+    ("pqc_secure_mldsa", _CLASSICAL_GROUP_DISABLED, None),
 ])
-def test_cli_a_disabled_algorithm_refuses_the_manifests_relying_on_it(fixture, revoke, refused):
+def test_cli_a_disabled_algorithm_refuses_the_manifests_relying_on_it(fixture, revoke, refusal):
+    """A class disabled by its own bit is reported as a revoked algorithm. A
+    manifest whose only signature is in a disabled group is reported as having
+    none left to verify."""
     result = _run_with_posture(fixture, revoke=revoke)
-    if refused:
-        _assert_refused(result, "SIGNATURE_ALGORITHM_REVOKED")
+    if refusal:
+        _assert_refused(result, refusal)
     else:
         _assert_passed(result)
 
@@ -3765,6 +3772,143 @@ def test_cli_a_demanded_cohort_must_be_enforced(fixture, cohort, revoke, refused
         _assert_refused(result, "SIGNATURE_COHORT_REQUIRED")
     else:
         _assert_passed(result)
+
+
+# ---------------------------------------------------------------------------
+# Signatures of a group the device has disabled
+#
+# A device that stores a group code skips the signature a manifest declares in
+# that group: it is not verified, and it is not a reason to refuse. The other
+# group's signature still has to verify, and a manifest with nothing left to
+# verify is refused.
+# ---------------------------------------------------------------------------
+
+_BOTH_GROUPS_DISABLED = hex((0xAC << 32) | (0xCA << 8))
+_ROOT_DEMANDS_BOTH = "0x3"
+
+# Each group code, the signature it skips and the one it leaves to verify.
+_GROUP_CODES = [
+    pytest.param(_CLASSICAL_GROUP_DISABLED, "classic", "pqc", id="classical-disabled"),
+    pytest.param(_PQC_GROUP_DISABLED, "pqc", "classic", id="pqc-disabled"),
+]
+
+# The fixtures that retire a group, each with the code it carries.
+_RETIRING_FIXTURES = [
+    ("pqc_hybrid_retire_classical", _CLASSICAL_GROUP_DISABLED),
+    ("pqc_hybrid_retire_pqc", _PQC_GROUP_DISABLED),
+]
+
+
+def _signature_offset(group: str) -> int:
+    """Where a hybrid OCA-PQC manifest holds the signature of one group."""
+    return (oca_constants.OFF_PQC_SIGNATURE_CLASSIC if group == "classic"
+            else oca_constants.OFF_SIGNATURE_PQC)
+
+
+def _posture_register(data: bytes, offset: int) -> int:
+    """One of a packed manifest's two 64-bit posture registers."""
+    return int.from_bytes(data[offset:offset + 8], "little")
+
+
+def _run_tampered_with_posture(tmp_path, fixture: str, group: str,
+                               revoke: str) -> subprocess.CompletedProcess:
+    """Validate `fixture` with one byte of one group's signature flipped, on a
+    device reporting `revoke` as its class revocation."""
+    data = _fixture_bytes(fixture)
+    data[_signature_offset(group) + 8] ^= 0x01
+    return _run_bundle(tmp_path, data, f"{fixture}_{group}",
+                       flags=(*_read_flags(fixture), "--signature-class-revoke", revoke))
+
+
+@pytest.mark.parametrize("fixture", HYBRID_FIXTURES)
+@pytest.mark.parametrize("revoke,skipped,verified", _GROUP_CODES)
+def test_cli_a_hybrid_manifest_is_verified_by_the_group_the_device_keeps(
+        fixture, revoke, skipped, verified):
+    _assert_passed(_run_with_posture(fixture, revoke=revoke))
+
+
+@pytest.mark.parametrize("fixture", HYBRID_FIXTURES)
+@pytest.mark.parametrize("revoke,skipped,verified", _GROUP_CODES)
+def test_cli_a_skipped_signature_is_not_verified(tmp_path, fixture, revoke, skipped,
+                                                 verified):
+    """A corrupted signature of the disabled group does not fail the manifest."""
+    _assert_passed(_run_tampered_with_posture(tmp_path, fixture, skipped, revoke))
+
+
+@pytest.mark.parametrize("fixture", HYBRID_FIXTURES)
+@pytest.mark.parametrize("revoke,skipped,verified", _GROUP_CODES)
+def test_cli_the_signature_of_the_remaining_group_still_decides(tmp_path, fixture, revoke,
+                                                                skipped, verified):
+    _assert_refused(_run_tampered_with_posture(tmp_path, fixture, verified, revoke),
+                    "SIGNATURE")
+
+
+@pytest.mark.parametrize("fixture,revoke", [
+    ("pqc_hybrid_rsa", _BOTH_GROUPS_DISABLED),
+    ("pqc_secure_mldsa", _BOTH_GROUPS_DISABLED),
+    ("pqc_secure_rsa", _BOTH_GROUPS_DISABLED),
+    ("secure_rsa", _CLASSICAL_GROUP_DISABLED),
+    ("pqc_secure_rsa", _CLASSICAL_GROUP_DISABLED),
+    ("pqc_secure_mldsa", _PQC_GROUP_DISABLED),
+])
+def test_cli_a_manifest_with_nothing_left_to_verify_is_refused(fixture, revoke):
+    result = _run_with_posture(fixture, revoke=revoke)
+    _assert_refused(result, "SIGNATURE_NO_ALGORITHMS_AVAILABLE")
+    assert b"none is left to verify" in result.stderr, result.stderr
+
+
+@pytest.mark.parametrize("revoke,group,refusal", [
+    (hex(0x4A << 8), "classic", "SIGNATURE"),
+    (hex(0x8C << 32), "pqc", "SIGNATURE"),
+    (hex(0xFF), "classic", "SIGNATURE_ALGORITHM_REVOKED"),
+], ids=["classical-code-fragment", "pqc-code-fragment", "every-classical-class-bit"])
+def test_cli_only_an_intact_group_code_skips_a_signature(tmp_path, revoke, group, refusal):
+    """A fragment of a group code skips nothing, so a corrupted signature of
+    that group is still caught. Every class bit of a group without its code is
+    not a group disable either: the class is refused, not skipped."""
+    result = _run_tampered_with_posture(tmp_path, "pqc_hybrid_ecdsa", group, revoke)
+    _assert_refused(result, refusal)
+
+
+@pytest.mark.parametrize("revoke,skipped,verified", _GROUP_CODES)
+def test_cli_the_key_of_a_skipped_signature_must_still_be_authorized(revoke, skipped,
+                                                                    verified):
+    """pqc_hybrid_ecdsa names a real anchor for each family. With the anchor of
+    the skipped signature's key replaced, the manifest is refused though that
+    signature is never verified."""
+    flag = "--root-key-digest" if skipped == "classic" else "--root-key-digest-pqc"
+    flags = _read_flags("pqc_hybrid_ecdsa")
+    flags[flags.index(flag) + 1] = "00" * 32
+    result = _run_cli(["--manifest", _pack_fixture("pqc_hybrid_ecdsa"), *flags,
+                       "--signature-class-revoke", revoke])
+    _assert_refused(result, "ROOT_KEY_UNAUTHORIZED")
+
+
+@pytest.mark.parametrize("revoke,skipped,verified", _GROUP_CODES)
+def test_cli_the_key_of_a_skipped_signature_must_not_be_revoked(revoke, skipped, verified):
+    flag = "--revoked-root-keys" if skipped == "classic" else "--revoked-root-keys-pqc"
+    result = _run_with_posture("pqc_hybrid_rsa", revoke=revoke, extra=(flag, _SLOT_0))
+    _assert_refused(result, "ROOT_KEY_REVOKED")
+
+
+@pytest.mark.parametrize("fixture,code", _RETIRING_FIXTURES)
+def test_cli_a_manifest_that_retires_a_group_boots_again_once_its_code_is_stored(fixture,
+                                                                               code):
+    """A device that demands both groups accepts the manifest on both
+    signatures. Committing it ORs its posture registers into the device, and the
+    second run reports that state: the same manifest is accepted again."""
+    data = _fixture_bytes(fixture)
+    carried = _posture_register(data, oca_constants.OFF_SIGNATURE_CLASS_REVOKE)
+    demanded = 0x3 | _posture_register(data, oca_constants.OFF_SIGNATURE_COHORT_ENFORCE)
+    assert hex(carried) == code
+
+    _assert_passed(_run_with_posture(fixture, cohort=_ROOT_DEMANDS_BOTH))
+    _assert_passed(_run_with_posture(fixture, cohort=hex(demanded), revoke=hex(carried)))
+
+
+@pytest.mark.parametrize("fixture,code", _RETIRING_FIXTURES)
+def test_cli_a_skip_applies_in_storage_mode(fixture, code):
+    _assert_passed(_run_with_posture(fixture, revoke=code, extra=("--manifest-addr", "0")))
 
 
 def test_cli_the_posture_is_inert_for_a_non_secure_manifest():

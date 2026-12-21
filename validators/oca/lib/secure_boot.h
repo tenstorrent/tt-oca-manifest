@@ -14,6 +14,7 @@
 
 #include <stdint.h>
 
+#include "oca_layout.h"
 #include "oca_validator.h"
 
 /**
@@ -106,6 +107,93 @@ oca_result_t oca_secure_boot_confirm(const uint8_t *body,
  */
 oca_result_t oca_secure_boot_confirm_classes(const uint8_t *body,
                                              const oca_validation_context_t *ctx);
+
+/**
+ * @brief Confirm the context's record of skipped signatures against the device.
+ *
+ * The posture check records a class as skipped when the manifest enforces it
+ * and the device has disabled its whole group. A skipped signature is not
+ * verified, so the record is confirmed before it is acted on, as the
+ * determination and the class enforcement are: the device's signature class
+ * revocation is read again, and the record must be what the posture check
+ * would write from that read. One corrupted context word, or one faulted
+ * read, then cannot turn a hybrid manifest into a single-signature one.
+ *
+ * A context that records no class as skipped is confirmed without the read.
+ * Every declared class is then verified, which no device answer could make
+ * less safe.
+ *
+ * The two outputs are derived from the second read, not copied from the
+ * record, so the caller holds two copies of each decision, each from its own
+ * read of the device. oca_check_signature() leaves a signature unverified only
+ * when both copies say so, and holds them to each other and to the register
+ * this hands back with oca_skip_evidence_mismatch().
+ *
+ * Call it only after oca_secure_boot_confirm_classes() has confirmed the
+ * enforcement words it reads. Defined in signature_posture.c, beside the
+ * posture check that writes the record.
+ *
+ * @param[in]  cb                Callback table; cb->get_signature_class_revoke
+ *                               is required when a class is recorded as
+ *                               skipped.
+ * @param[in]  ctx               The record being acted on.
+ * @param[out] out_skip_classic  OCA_SECURE_TRUE when the device confirms the
+ *                               classical class is skipped. OCA_SECURE_FALSE
+ *                               otherwise, and on every refusal.
+ * @param[out] out_skip_pqc      The same, for the PQC class.
+ * @param[out] out_revoke        The device's signature class revocation as
+ *                               read here. All ones, which holds no intact
+ *                               group code, when the device is not read.
+ * @retval OCA_OK                             Nothing is recorded as skipped, or
+ *                                            the device confirms the record.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE      A class is recorded as skipped and
+ *                                            the class revocation reader is
+ *                                            missing, or failed.
+ * @retval OCA_FAIL_SECURE_BOOT_STATE_CHANGED @p ctx was NULL, or the record is
+ *                                            not what the device's state gives
+ *                                            now: the device no longer reports
+ *                                            the group disabled, reports
+ *                                            another one disabled, or a record
+ *                                            holds neither pattern.
+ */
+oca_result_t oca_secure_boot_confirm_skips(
+    const oca_callbacks_t *cb,
+    const oca_validation_context_t *ctx,
+    oca_secure_bool_t *out_skip_classic,
+    oca_secure_bool_t *out_skip_pqc,
+    uint8_t out_revoke[OCA_LEN_SIGNATURE_CLASS_REVOKE]);
+
+/**
+ * @brief Hold together the evidence that one class's signature may go
+ *        unverified.
+ *
+ * Three things say a class is skipped. The context's record, which the posture
+ * check wrote from its read of the device. The word
+ * oca_secure_boot_confirm_skips() derived from a second read. And the group
+ * code byte of that second read, compared here and not by the comparison the
+ * two words came from. A signature goes unverified only when all three agree,
+ * so no one of them is enough, corrupted or faulted.
+ *
+ * Worked out without a branch and returned as a word for the caller to fold
+ * into its verdict, so no single comparison decides it.
+ *
+ * @param[in] declared     Whether the manifest declares the class.
+ * @param[in] recorded     The context's skip record for the class.
+ * @param[in] confirmed    The confirm's word for the class.
+ * @param[in] device_code  The byte of the device's signature class revocation
+ *                         where the class's group code sits, from the
+ *                         confirm's read.
+ * @param[in] group_code   The intact group code of the class's group.
+ * @return Zero when the evidence agrees: both words are OCA_SECURE_FALSE, or
+ *         both are OCA_SECURE_TRUE, the class is declared and the device's
+ *         byte is the intact code. Not zero otherwise, a word that holds
+ *         neither pattern included.
+ */
+uint32_t oca_skip_evidence_mismatch(oca_secure_bool_t declared,
+                                    oca_secure_bool_t recorded,
+                                    oca_secure_bool_t confirmed,
+                                    uint8_t device_code,
+                                    uint8_t group_code);
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 #if OCA_CFG_SECURE_BOOT_DISABLED

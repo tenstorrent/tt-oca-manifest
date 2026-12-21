@@ -96,6 +96,10 @@ _PINNED = {
         37180, "3d3db6c0954ad2dd06e20ee8f2f5b326073e5f214755bfff7175a937fba3b9cc"),
     "validators/oca/test/fixtures/configs/pqc_hybrid_ecdsa_p384.yaml": (
         37180, "44cb7bbde6866ff56ed61eb4788bccacaf3e8a73aa49c37c7ed7c009d7c1f984"),
+    "validators/oca/test/fixtures/configs/pqc_hybrid_retire_classical.yaml": (
+        37180, "ff2b7dfe40c990de1d654f85c13d57d46eb511257bab3c64a17648d50b63a850"),
+    "validators/oca/test/fixtures/configs/pqc_hybrid_retire_pqc.yaml": (
+        37180, "a3f6e4f4965034170bc0baa5186191166ad604b5314437d4fdc450032eb45afd"),
     "validators/oca/test/fixtures/configs/pqc_hybrid_rsa.yaml": (
         37180, "97496130eb296ca9bc3ad3d322bfaf5f84ac4bd3915914aea73cdcb64bc716e6"),
     "validators/oca/test/fixtures/configs/pqc_secure_mldsa.yaml": (

@@ -367,7 +367,7 @@ not need a callback never touch it, and a check that *does* need one fails with
 | `set_security_version` | Anti-rollback state write | `oca_result_t (*)(const uint8_t in[16])` | Persists the OR-ed security-version flags. Same contract; bits are only ever set, never cleared. Required only if you commit device state. | Same NV write path. Irreversible. |
 | `get_signature_cohort_enforce` | Signature posture read | `oca_result_t (*)(uint8_t out[8])` | Supplies the device's signature cohort enforcement — the cohorts it demands of each entity's signatures. Read at every secure boot by `oca_check_signature_posture()`, which refuses a manifest that does not enforce a cohort demanded of the ROOT key, and by the commit, which ORs the manifest's value into it. Report the whole posture: the stored register, plus anything lifecycle or another fuse imposes. All zeros if the device demands nothing. Eight bytes, not sixteen — it mirrors a u64 manifest field. Required under secure boot; NULL, or a non-`OCA_OK` return, fails closed. | Non-volatile posture store — fuse bank or OTP; lifecycle state, where it widens the posture. |
 | `set_signature_cohort_enforce` | Signature posture write | `oca_result_t (*)(const uint8_t in[8])` | Persists the OR-ed cohort enforcement register. Bits are only ever set. Required only if you commit device state. | Same NV write path. Irreversible. |
-| `get_signature_class_revoke` | Class revocation read | `oca_result_t (*)(uint8_t out[8])` | Supplies the device's signature class revocation — the algorithm classes it has disabled. Read at every secure boot by `oca_check_signature_posture()`, which refuses a manifest verified by a disabled algorithm, and by the commit. Report the whole posture, as for cohort enforcement; all zeros if nothing is disabled. Not keyed by algorithm family: the classical and PQC halves live in one 8-byte word, and splitting them across two calls would let a group code be written in fragments. Required under secure boot; NULL, or a non-`OCA_OK` return, fails closed. | Non-volatile revocation store — fuse bank or OTP; lifecycle state, where it widens the posture. |
+| `get_signature_class_revoke` | Class revocation read | `oca_result_t (*)(uint8_t out[8])` | Supplies the device's signature class revocation — the algorithm classes and groups it has disabled. Read at every secure boot by `oca_check_signature_posture()`, which refuses a manifest verified by a disabled algorithm and skips a signature whose whole group is disabled; read again by `oca_check_signature()` before it leaves a skipped signature unverified, so the two reads must agree; and read by the commit. Report the whole posture, as for cohort enforcement; all zeros if nothing is disabled. Not keyed by algorithm family: the classical and PQC halves live in one 8-byte word, and splitting them across two calls would let a group code be written in fragments. Required under secure boot; NULL, or a non-`OCA_OK` return, fails closed. | Non-volatile revocation store — fuse bank or OTP; lifecycle state, where it widens the posture. |
 | `set_signature_class_revoke` | Class revocation write | `oca_result_t (*)(const uint8_t in[8])` | Persists the OR-ed class revocation register. The library ORs the **whole** field, reserved bytes included, so a group code can never be assembled from fragments contributed by separate manifests. Required only if you commit device state. | Same NV write path. Irreversible. |
 | `describe_field` | Diagnostic naming | `const char *(*)(oca_id_kind_t field)` | Turns a field enum into a human-readable name for error messages. A callback because the library is freestanding and carries **no string tables**; it returns your pointer or NULL, and never formats anything itself. **Optional**, diagnostics only. | None. A string table in your own image. |
 
@@ -1066,13 +1066,22 @@ at every use" below.
   applied to this boot. Earlier manifests OR their `signature_class_revoke` and
   `signature_cohort_enforce` into that state when committed; the posture fields
   of the manifest being validated play no part until it is committed in turn.
-  Two rules:
+  Three rules:
 
   - **Algorithm revocation.** Each enforced class's `signature_type` must not
-    fall in an algorithm class the device has disabled, by that class's own bit
-    or by its group's intact group code — `0xCA` disables every classical
-    class, `0xAC` every PQC class. Refused as `SIGNATURE_ALGORITHM_REVOKED`. A
-    partly set group-code byte disables nothing.
+    fall in an algorithm class the device has disabled by that class's own
+    bit. Refused as `SIGNATURE_ALGORITHM_REVOKED`.
+  - **Group disable.** A group's intact group code disables the whole group:
+    `0xCA` every classical class, `0xAC` every PQC class. A signature the
+    manifest declares in a disabled group is skipped. It is not verified, and
+    the manifest is not refused for it, so a hybrid manifest is then verified
+    by its other signature alone. The code decides when the class's own bit is
+    set too, and a partly set group-code byte disables nothing. One enforced
+    class must be left to verify: a manifest whose every signature is in a
+    disabled group is refused as `SIGNATURE_NO_ALGORITHMS_AVAILABLE`, and so
+    is every manifest once both groups are disabled. Only the verification is
+    left out. The key of a skipped signature must still be authorized and
+    unrevoked, and its signing description must still fit the build.
   - **Cohort enforcement.** Each cohort the device demands of the ROOT key's
     signatures — bits 0 (classical) and 1 (PQC) of the low nibble — must be one
     the manifest enforces. Refused as `SIGNATURE_COHORT_REQUIRED`. A demand for
@@ -1083,10 +1092,15 @@ at every use" below.
   Both readers are required under secure boot and fail closed: a NULL reader,
   or one that does not return `OCA_OK`, is `CALLBACK_UNAVAILABLE`. A reader that
   returns `OCA_OK` without writing leaves the buffer as the library prefilled
-  it — every class disabled, every cohort demanded — the strictest posture. The
-  check runs before any key is authorized or used, and `oca_check_signature()`
-  refuses a context it did not vouch for (`SIGNATURE_COHORT_REQUIRED`), so a
-  hand-composed sequence that skipped it verifies nothing.
+  it — every class disabled, no group code, every cohort demanded — the
+  strictest posture. The check runs before any key is authorized or used, and
+  `oca_check_signature()` refuses a context it did not vouch for
+  (`SIGNATURE_COHORT_REQUIRED`), so a hand-composed sequence that skipped it
+  verifies nothing. The check records each signature it skipped in the
+  context. Before `oca_check_signature()` leaves one unverified it reads
+  `get_signature_class_revoke` again, and refuses with
+  `SECURE_BOOT_STATE_CHANGED` unless the device still reports that group, and
+  no other, disabled.
 - **ROOT-key authorization** (`oca_check_root_key_authorized()`) — the trust
   anchor, and the first of the key checks. The manifest carries the key its own
   signature is verified against, so verification establishes only that some
@@ -1350,11 +1364,19 @@ what `get_signature_cohort_enforce` and `get_signature_class_revoke` report:
   refused with `SIGNATURE_COHORT_REQUIRED`. Report both bits to require a
   hybrid manifest.
 - **Retire the classical group.** Report the group code `0xCA` in class
-  revocation byte 1. Every classical algorithm is then disabled: a manifest
-  that enforces the classical class, hybrid included, is refused with
-  `SIGNATURE_ALGORITHM_REVOKED`, and a demand for the classical cohort is
-  withdrawn. To retire one algorithm rather than the group, report its class
-  bit instead.
+  revocation byte 1. Every classical algorithm is then disabled. A manifest
+  that enforces only the classical class is refused with
+  `SIGNATURE_NO_ALGORITHMS_AVAILABLE`. A hybrid manifest still boots: its
+  classical signature is skipped and its PQC signature alone verifies it. A
+  demand for the classical cohort is withdrawn. To retire one algorithm rather
+  than the group, report its class bit instead, which refuses a manifest
+  signed with it, hybrid included, as `SIGNATURE_ALGORITHM_REVOKED`.
+- **Deliver the group code in a manifest.** A part that demands both cohorts
+  accepts only a hybrid manifest, so the manifest that carries `0xCA` in its
+  `signature_class_revoke` declares a classical signature too. It verifies on
+  both signatures, the commit stores the code, and from the next boot the same
+  manifest verifies on its PQC signature. Make the PQC cohort mandatory first,
+  or in the same manifest.
 - **The posture accumulates.** Committing a verified manifest ORs its
   `signature_cohort_enforce` and `signature_class_revoke` into the stored
   registers, so a signed manifest can move a fielded part to PQC without
@@ -1386,7 +1408,9 @@ what `get_signature_cohort_enforce` and `get_signature_class_revoke` report:
 | `ALGORITHM_RESERVED` | `signature_type_pqc` holds a value the format reserves, including `0x41` / `0x42`, held for FN-DSA, or a PQC encoding does, including DER (`0x01`) |
 | `CRYPTO_FIELD_SIZE` | The PQC description declares a size other than ML-DSA-87's exact raw sizes, or the PQC key or signature field is not zero past that size |
 | `SIGNATURE_CLASS_CONTROL` | `secure_boot_pqc` on a Classic manifest, or secure boot with no class selected |
-| `SIGNATURE_ALGORITHM_REVOKED` | The device has disabled the PQC algorithm's class, or the whole PQC group (`0xAC`) — or, for a hybrid manifest, the classical one's |
+| `SIGNATURE_ALGORITHM_REVOKED` | The device has disabled the PQC algorithm's class by its own bit — or, for a hybrid manifest, the classical one's — while that class's group is not disabled |
+| `SIGNATURE_NO_ALGORITHMS_AVAILABLE` | The device has disabled the group of every signature the manifest declares: the PQC group of a PQC-only manifest, or both groups |
+| `SECURE_BOOT_STATE_CHANGED` | A secure-boot reporter changed its answer during the validation, or `get_signature_class_revoke` stopped reporting the disabled group whose signature the posture check skipped |
 | `SIGNATURE_COHORT_REQUIRED` | The device demands a cohort the manifest does not enforce: PQC of a classic-only manifest, or the classical cohort of a PQC-only one |
 | `UNSUPPORTED_VARIANT` | This build compiled PQC out |
 
@@ -1453,9 +1477,21 @@ Changes an existing integration should check. Most show only at run time.
 - **New check and result codes.** `oca_check_signature_posture()` runs inside
   `oca_validate_manifest()`; a hand-composed sequence must call it before
   `oca_check_signature()`, which refuses a context it did not vouch for. It
-  returns `OCA_FAIL_SIGNATURE_COHORT_REQUIRED` and
-  `OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED`; a `switch` over `oca_result_t` with
-  no `default` needs both cases.
+  returns `OCA_FAIL_SIGNATURE_COHORT_REQUIRED`,
+  `OCA_FAIL_SIGNATURE_ALGORITHM_REVOKED` and
+  `OCA_FAIL_SIGNATURE_NO_ALGORITHMS_AVAILABLE`; a `switch` over `oca_result_t`
+  with no `default` needs all three cases.
+- **A disabled signature group is skipped, not refused.** Once
+  `get_signature_class_revoke` reports a group code, a signature a manifest
+  declares in that group is not verified, and a hybrid manifest boots on its
+  other signature. A manifest with no signature left to verify is refused
+  with `SIGNATURE_NO_ALGORITHMS_AVAILABLE`, which tells it apart from one
+  whose algorithm is disabled by its class bit. `oca_check_signature()` reads
+  `get_signature_class_revoke` a second time before it leaves a signature
+  unverified, so a reader whose answer changes between the two reads fails
+  the boot with `SECURE_BOOT_STATE_CHANGED`. `oca_validation_context_t` gains
+  `secure_boot_skip_classic` and `secure_boot_skip_pqc`, which say which
+  signature was skipped.
 - **The build chooses its algorithms.** A signature algorithm the build
   configuration does not enable — or one the library cannot yet judge — is
   refused with the new `OCA_FAIL_ALGORITHM_NOT_ENABLED`, and a
@@ -1486,7 +1522,7 @@ Changes an existing integration should check. Most show only at run time.
   that calls it before `oca_determine_secure_boot()` needs no other change: the
   determination leaves the record alone.
 - **The validation context holds a digest and the body it came from.** It
-  grows by 72 bytes on a 32-bit target, to 116. The digest buffer is
+  grows by 72 bytes on a 32-bit target. The digest buffer is
   `OCA_MANIFEST_DIGEST_BUFFER_SIZE` bytes, 64: the width of a hash field, so
   the context keeps its size when a wider hash is implemented.
 - **ECDSA P-384 is on by default.** `signature_type_classic` `0x06` used to be
