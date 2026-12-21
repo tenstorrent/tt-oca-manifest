@@ -350,7 +350,7 @@ it under "Secure-boot device state".
 
 ### Decisions Covered by a Later Hardened Decision
 
-A later hardened decision covers each of these four, as Question 3 allows.
+A later hardened decision covers each of these, as Question 3 allows.
 
 | Decision | Covering Decision |
 |---|---|
@@ -358,6 +358,9 @@ A later hardened decision covers each of these four, as Question 3 allows.
 | Whether the manifest hash matches | The signature covers the same bytes, and is verified against the digest this check computed, not against the field it compared |
 | Whether the manifest's framing is sound: its magic, format version, length and trailer | The signature covers all four fields. A manifest that fails one does not verify unless its producer signed it that way |
 | Whether the manifest's group codes are well formed | The commit runs the same check again before it writes them |
+| Whether the build enables the payload's algorithms, as the manifest stage checks them | The payload stage runs the same check again and records its result. The encrypted path resolves the cipher, the key source and the key derivation again before it calls the decryption callback |
+| Which path a payload takes, cleartext or encrypted | Whether a payload digest matches. Both paths end at the same check of the hash chain, and only that check records a payload as verified. Each path works the chain out over the bytes it has: the stored bytes, or the decrypted ones. A payload sent down the wrong path does not match the hash chain in its manifest |
+| Where the payload is: the manifest's `payload_offset`, and whether the payload overlaps the manifest | Whether a payload digest matches. `payload_offset` is outside the signed region. The digests are checked over the bytes the caller read, wherever it read them from |
 
 ## Hardening Layers Beyond the Minimum
 
