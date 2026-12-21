@@ -1903,13 +1903,13 @@ TEST(test_payload_decrypt_failure)
     ASSERT_EQ_INT(g_fx.decrypt_calls, 1);
 }
 
-/* Checks an encrypted bundle whose ciphertext is ct_len bytes. The ciphertext
- * digest matches and the decryption callback succeeds, so the result is the
- * library's own. g_fx.decrypt_calls is left holding how many times the
- * callback ran. */
+/* The ciphertext digest matches and the decryption callback succeeds, so
+ * only the library's own checks can refuse the bundle. ct_len is at most one
+ * AES block more than ENC_CT_LEN, which is the room buf has.
+ * g_fx.decrypt_calls is left holding how many times the callback ran. */
 static oca_result_t check_encrypted_payload_of_length(size_t ct_len)
 {
-    uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN + 16u];
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN + OCA_AES_BLOCK_SIZE];
     uint8_t ph[32]; memset(ph, 0x5A, 32);
     uint8_t chain[32]; memset(chain, 0, 32);
     build_encrypted_bundle_len(buf, ct_len, ph, chain);
@@ -1925,14 +1925,14 @@ static oca_result_t check_encrypted_payload_of_length(size_t ct_len)
                              NULL);
 }
 
-/* A block cipher's ciphertext is a whole number of blocks. A length that is
- * not is refused before the decryption callback is called. ENC_CT_LEN is a
- * whole number of AES blocks, so it is decrypted, and each length here is
- * within a block of it. */
+/* A block cipher's ciphertext is a whole number of blocks, and any other
+ * length is refused before the decryption callback is called. ENC_CT_LEN is
+ * a whole number of AES blocks, so it is decrypted. */
 TEST(test_payload_ciphertext_not_whole_blocks_is_refused)
 {
     static const size_t part_blocks[] = {
-        ENC_CT_LEN - 15u, ENC_CT_LEN - 1u, ENC_CT_LEN + 1u, ENC_CT_LEN + 15u,
+        ENC_CT_LEN - (OCA_AES_BLOCK_SIZE - 1u), ENC_CT_LEN - 1u,
+        ENC_CT_LEN + 1u, ENC_CT_LEN + (OCA_AES_BLOCK_SIZE - 1u),
     };
     for (size_t i = 0u; i < sizeof part_blocks / sizeof part_blocks[0]; i++) {
         ASSERT_EQ_INT(check_encrypted_payload_of_length(part_blocks[i]), OCA_FAIL_DECRYPT);

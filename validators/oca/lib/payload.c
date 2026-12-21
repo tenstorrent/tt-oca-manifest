@@ -692,11 +692,10 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     /* 2. Derive + decrypt via the host callback — only now, on authenticated
      * ciphertext. A block mode needs the ciphertext to be a whole number of
      * blocks; that shared invariant is enforced here, from the cipher's row,
-     * rather than in any one crypto backend. The remainder is taken on a
-     * size_t, which cipher_len fits because it is at most `available`. On a
-     * 32-bit target a 64-bit remainder by a variable is a call into the
-     * compiler's runtime library, which a consumer of this freestanding
-     * library need not link. */
+     * rather than in any one crypto backend. cipher_len is at most
+     * `available`, so it fits a size_t. A 64-bit remainder by a variable is,
+     * on a 32-bit target, a call into the compiler's runtime library, which a
+     * consumer of this freestanding library need not link. */
     if (((size_t)cipher_len % cipher->block_size) != 0u) {
         return OCA_FAIL_DECRYPT;
     }
