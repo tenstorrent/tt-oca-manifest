@@ -12483,6 +12483,107 @@ TEST(test_a_manifest_with_no_payload_is_recorded_as_verified)
     ASSERT_EQ_INT(g_hash_calls, 0);
 }
 
+/* What a caller's struct holds when it is not cleared between validations:
+ * the location an earlier one reported. */
+static const uint8_t g_earlier_plaintext[16];
+
+static oca_payload_plaintext_t earlier_report(void)
+{
+    oca_payload_plaintext_t report = { g_earlier_plaintext, sizeof g_earlier_plaintext };
+    return report;
+}
+
+static bool holds_the_earlier_report(oca_payload_plaintext_t report)
+{
+    return report.bytes == g_earlier_plaintext && report.len == sizeof g_earlier_plaintext;
+}
+
+static bool reports_no_plaintext(oca_payload_plaintext_t report)
+{
+    return report.bytes == NULL && report.len == 0u;
+}
+
+/* A manifest that declares no payload passes with nothing to locate, and the
+ * stage reports that: an empty region. A location an earlier validation left
+ * in the caller's struct does not stay there to be taken for this manifest's
+ * payload. */
+TEST(test_a_manifest_with_no_payload_reports_an_empty_plaintext)
+{
+    uint8_t bare[OCA_CLASSIC_BODY_SIZE];
+    oca_callbacks_t cb;
+    build_minimal_manifest(bare);
+    /* The digest stub answers all-zero for the manifest. */
+    memset(bare + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, 32);
+    cleartext_cb(&cb);
+    cb.is_secure_boot_active = sb_inactive_cb;
+
+    oca_payload_plaintext_t pt = earlier_report();
+    ASSERT_EQ_INT(oca_validate(bare, sizeof bare, &cb, NULL, &pt), OCA_OK);
+    ASSERT_TRUE(reports_no_plaintext(pt));
+
+    pt = earlier_report();
+    ASSERT_EQ_INT(oca_check_payload(bare, sizeof bare, &cb, nonsecure_ctx(), &pt), OCA_OK);
+    ASSERT_TRUE(reports_no_plaintext(pt));
+
+    pt = earlier_report();
+    ASSERT_EQ_INT(oca_check_payload_at(bare, NULL, 0u, &cb, nonsecure_ctx(), &pt), OCA_OK);
+    ASSERT_TRUE(reports_no_plaintext(pt));
+
+    /* Declining the report is as good as before. */
+    ASSERT_EQ_INT(oca_check_payload_at(bare, NULL, 0u, &cb, nonsecure_ctx(), NULL), OCA_OK);
+}
+
+/* A stage that refuses reports nothing, an empty region included. The
+ * caller's struct is as the caller left it. */
+TEST(test_a_refused_payload_stage_leaves_an_earlier_report_as_it_was)
+{
+    uint8_t buf[OCA_CLASSIC_BODY_SIZE + CLEAR_PAYLOAD_LEN];
+    oca_callbacks_t cb;
+    oca_payload_plaintext_t pt = earlier_report();
+
+    /* A declared payload that fails its last check. */
+    build_cleartext_bundle(buf);
+    buf[OCA_OFF_PAYLOAD_HASH_CHAIN] = 0x77u;
+    cleartext_cb(&cb);
+    ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, nonsecure_ctx(), &pt),
+                  OCA_FAIL_PAYLOAD_HASH_CHAIN);
+    ASSERT_TRUE(holds_the_earlier_report(pt));
+
+    /* No payload declared, and no context a determination settled. */
+    uint8_t bare[OCA_CLASSIC_BODY_SIZE];
+    build_minimal_manifest(bare);
+    ASSERT_EQ_INT(oca_check_payload_at(bare, NULL, 0u, &cb, NULL, &pt),
+                  OCA_FAIL_SECURE_BOOT_UNDETERMINED);
+    ASSERT_TRUE(holds_the_earlier_report(pt));
+
+    /* No body at all. */
+    ASSERT_EQ_INT(oca_check_payload_at(NULL, NULL, 0u, &cb, nonsecure_ctx(), &pt),
+                  OCA_FAIL_INVALID_ARG);
+    ASSERT_TRUE(holds_the_earlier_report(pt));
+}
+
+/* Under secure boot the empty report is for an authenticated manifest only.
+ * A manifest with no payload whose signature was not checked is refused, and
+ * the caller's struct is as it was. */
+TEST(test_an_empty_plaintext_is_reported_only_for_an_authenticated_manifest)
+{
+    uint8_t bare[OCA_CLASSIC_BODY_SIZE];
+    oca_callbacks_t cb;
+    build_secure_manifest(bare);
+    test_fixture_reset();
+    build_devstate_cb(&cb, bare);
+
+    oca_validation_context_t authorized = determined_for(bare, &cb);
+    oca_payload_plaintext_t pt = earlier_report();
+    ASSERT_EQ_INT(oca_check_payload(bare, sizeof bare, &cb, &authorized, &pt),
+                  OCA_FAIL_AUTHENTICATION_INCOMPLETE);
+    ASSERT_TRUE(holds_the_earlier_report(pt));
+
+    oca_validation_context_t verified = verified_for(bare, &cb);
+    ASSERT_EQ_INT(oca_check_payload(bare, sizeof bare, &cb, &verified, &pt), OCA_OK);
+    ASSERT_TRUE(reports_no_plaintext(pt));
+}
+
 /* Bytes of the cleartext bundle. A change to any one of them is refused by
  * one payload check: each digest, the bytes each manifest field holds past
  * its digest, an entry's stored hash, and the TOC's image count. */
@@ -12624,13 +12725,13 @@ TEST(test_a_manifest_whose_payload_fields_change_under_the_stage_is_refused)
     g_rewrite_bytes[1] = 0u;
     g_rewrite_len = 2u;
     ctx = g_determined_nonsecure;
-    memset(&pt, 0, sizeof pt);
+    pt = earlier_report();
     ASSERT_EQ_INT(oca_check_payload(buf, sizeof buf, &cb, &ctx, &pt),
                   OCA_FAIL_PAYLOAD_NOT_VERIFIED);
     ASSERT_TRUE(g_rewrite_at == NULL);
     ASSERT_TRUE(ctx.payload_verified != OCA_SECURE_TRUE);
     ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
-    ASSERT_TRUE(pt.bytes == NULL);
+    ASSERT_TRUE(holds_the_earlier_report(pt));
 
     /* It declares none when the stage starts, and one by the time the stage
      * has confirmed the determination. */
@@ -12643,14 +12744,14 @@ TEST(test_a_manifest_whose_payload_fields_change_under_the_stage_is_refused)
     g_rewrite_bytes[1] = (uint8_t)(CLEAR_PAYLOAD_LEN >> 8);
     g_rewrite_len = 2u;
     ctx = g_determined_nonsecure;
-    memset(&pt, 0, sizeof pt);
+    pt = earlier_report();
     ASSERT_EQ_INT(oca_check_payload_at(buf, buf + OCA_CLASSIC_BODY_SIZE,
                                        CLEAR_PAYLOAD_LEN, &cb, &ctx, &pt),
                   OCA_FAIL_PAYLOAD_NOT_VERIFIED);
     ASSERT_TRUE(g_rewrite_at == NULL);
     ASSERT_TRUE(ctx.payload_verified != OCA_SECURE_TRUE);
     ASSERT_TRUE(oca_validation_verdict(&ctx) != OCA_SECURE_TRUE);
-    ASSERT_TRUE(pt.bytes == NULL);
+    ASSERT_TRUE(holds_the_earlier_report(pt));
 }
 
 /* A word left set by an earlier run is cleared before the stage looks at its
@@ -13570,6 +13671,10 @@ int main(int argc, char **argv)
     RUN_TEST_IF(CFG_CLASSIC && CFG_AES_128,
                 test_an_encrypted_payload_without_secure_boot_is_never_decrypted);
     RUN_TEST_IF(CFG_CLASSIC, test_a_manifest_with_no_payload_is_recorded_as_verified);
+    RUN_TEST_IF(CFG_CLASSIC, test_a_manifest_with_no_payload_reports_an_empty_plaintext);
+    RUN_TEST_IF(CFG_CLASSIC, test_a_refused_payload_stage_leaves_an_earlier_report_as_it_was);
+    RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,
+                test_an_empty_plaintext_is_reported_only_for_an_authenticated_manifest);
     RUN_TEST_IF(CFG_CLASSIC,
                 test_a_payload_that_fails_a_check_is_never_recorded_as_verified);
     RUN_TEST_IF(CFG_CLASSIC && CFG_RSA,

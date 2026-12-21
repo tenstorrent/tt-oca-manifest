@@ -1008,12 +1008,16 @@ if (oca_validate(bundle, bundle_len, &cb, &vctx, &plaintext) != OCA_OK) {
 /* plaintext.bytes / plaintext.len — where the images are. */
 ```
 
-Three properties worth relying on:
+Four properties worth relying on:
 
 - **Written only on success.** On any failure the struct is untouched, so you can
   never act on a location the validator had not finished checking. It is written
   after the TOC structural pass, the payload hash chain, and every per-entry
   image hash have all passed.
+- **Empty when there is no payload.** For a manifest that declares no payload, a
+  validation that succeeds writes `bytes = NULL` and `len = 0`. A location an
+  earlier validation left in the struct is not left there to be taken for this
+  manifest's payload.
 - **Cleartext and encrypted alike.** You do not have to ask which kind of payload
   you had in order to find its images.
 - **Declining is supported.** Pass `NULL` if you do not need it; the verdict is
@@ -1642,6 +1646,12 @@ Changes an existing integration should check. Most show only at run time.
   `oca_check_payload()` take `oca_validation_context_t *`, no longer a pointer
   to `const`. They record their outcome in its `payload_verified` word. Code
   that held the context through a pointer to `const` passes a writable one.
+- **A manifest with no payload clears the plaintext report.** When the manifest
+  declares no payload and the payload step returns `OCA_OK`, the
+  `oca_payload_plaintext_t` it was given now holds `bytes = NULL` and
+  `len = 0`. Before, the struct was left as the caller had it. Code that reuses
+  one struct across validations no longer finds the earlier location there
+  after such a manifest.
 - **A verdict to test, and two more result codes.** After the payload step, a
   boot path tests `oca_validation_verdict()` as well as the result; see
   [Test the verdict as well as the result](#test-the-verdict-as-well-as-the-result).

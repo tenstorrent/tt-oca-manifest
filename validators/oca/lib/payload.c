@@ -64,11 +64,13 @@ typedef struct payload_record {
  * returned OCA_OK, to note the location for the stage. The stage calls it
  * once more, to hand that location to the caller, and only when the result it
  * returns is OCA_OK. A caller is therefore never handed a location the
- * library had not finished checking.
+ * library had not finished checking. For a manifest that declares no payload
+ * the stage hands over an empty region: NULL and zero.
  *
  * @param[out] out  Destination, or NULL when the caller declined the report.
  *                  NULL is a supported configuration and changes no verdict.
- * @param[in]  pt   First byte of the validated plaintext payload region.
+ * @param[in]  pt   First byte of the validated plaintext payload region, or
+ *                  NULL when the manifest declares no payload.
  * @param[in]  len  Bytes readable at @p pt.
  */
 static void report_plaintext(oca_payload_plaintext_t *out,
@@ -1095,7 +1097,10 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
     }
     const oca_result_t result =
         oca_result_from_record(&mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);
-    if (result == OCA_OK && found.bytes != 0) {
+    if (result == OCA_OK) {
+        /* `found` is still empty for a manifest that declares no payload. The
+         * caller is handed that as well, so a location an earlier validation
+         * left in its struct does not outlive this one. */
         report_plaintext(out_plaintext, found.bytes, found.len);
     }
     return result;

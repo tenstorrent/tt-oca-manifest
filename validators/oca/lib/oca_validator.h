@@ -1289,17 +1289,24 @@ typedef struct oca_decrypt_input {
  * failure the struct is left untouched, so a caller cannot act on a location the
  * library had not finished checking.
  *
+ * A manifest that declares no payload has no region to report. A validation
+ * of one that succeeds writes an empty region, @c bytes NULL and @c len zero,
+ * so a location an earlier validation left in the struct is not taken for
+ * this manifest's payload.
+ *
  * The bytes are not the library's: for an encrypted payload this is whatever
  * address the decryption callback returned (possibly the ciphertext's own, when
  * decrypting in place), and for a cleartext payload it is inside the caller's
  * own buffer. Only the knowledge of where they are is being handed back.
  */
 typedef struct oca_payload_plaintext {
-    /** First byte of the plaintext payload region — the PTOC header. */
+    /** First byte of the plaintext payload region — the PTOC header. NULL
+     *  when the manifest declares no payload. */
     const uint8_t *bytes;
     /** Bytes readable at @c bytes. For an encrypted payload this is the
      *  recovered length the callback reported, normally SHORTER than the stored
-     *  ciphertext because PKCS#7 padding was removed. */
+     *  ciphertext because PKCS#7 padding was removed. Zero when the manifest
+     *  declares no payload. */
     size_t         len;
 } oca_payload_plaintext_t;
 
@@ -3030,8 +3037,10 @@ oca_result_t oca_check_authentication_complete(
  *                               recovered length. Written ONLY when this
  *                               function returns OCA_OK, so a caller is never
  *                               handed a location the payload checks had not
- *                               finished verifying. NULL declines the report,
- *                               which is supported and changes no verdict.
+ *                               finished verifying. An empty region when the
+ *                               manifest declares no payload. NULL declines
+ *                               the report, which is supported and changes no
+ *                               verdict.
  * @retval OCA_OK                            Payload validated, or the manifest
  *                                           declares no payload.
  * @retval OCA_FAIL_INVALID_ARG              @p body or @p cb was NULL.
@@ -3363,8 +3372,9 @@ oca_result_t oca_locate_payload(const uint8_t *body,
  * @param[out] out_plaintext  Receives the validated plaintext location and
  *                            recovered length. Written ONLY on OCA_OK, so a
  *                            caller is never handed a location the payload
- *                            checks had not finished verifying. NULL declines
- *                            the report and changes no verdict.
+ *                            checks had not finished verifying. An empty
+ *                            region when the manifest declares no payload.
+ *                            NULL declines the report and changes no verdict.
  * @retval OCA_OK                          Payload validated, or the manifest
  *                                         declares no payload.
  * @retval OCA_FAIL_PAYLOAD_NOT_VERIFIED   The stage reached the decryption
@@ -3752,7 +3762,8 @@ oca_result_t oca_validate_manifest(
  *                            verifying. NULL declines the report and changes no
  *                            verdict. Supplied for a cleartext payload as well
  *                            as an encrypted one, so finding the images does not
- *                            require asking which it was.
+ *                            require asking which it was. An empty region when
+ *                            the manifest declares no payload.
  * @retval OCA_OK  Every check passed. A boot path acts on the bundle only
  *                 when oca_validation_verdict() on @p ctx is OCA_SECURE_TRUE
  *                 as well.
