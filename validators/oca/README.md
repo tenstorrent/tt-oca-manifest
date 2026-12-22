@@ -21,6 +21,7 @@ silicon can be exercised end-to-end on a developer laptop.
 validators/oca/
 ├── Makefile           # build orchestration (format-agnostic)
 ├── INTEGRATION.md     # how to build a consumer on lib/ (cited from the header)
+├── HARDENING.md       # the fault model, the hardening patterns and where each applies
 ├── lib/               # the freestanding library (vendor this directory
 │                      #   into a target firmware project)
 │   ├── oca_validator.h     # SOLE public header (format-agnostic API)
@@ -201,6 +202,79 @@ build without it, the driver prints `NOT RUN: <test> (needs ...)` and counts it
 apart from the `N/N passed` summary. Tests of each setting's off branch run in
 every build and check what it refuses instead. Under the default configuration
 every test runs.
+
+[HARDENING.md](HARDENING.md) describes the library's fault hardening as a whole:
+the faults it is built against, the criteria for where hardening applies, the
+patterns it uses and where each is applied. The paragraphs below say how that
+hardening is tested.
+
+pytest also builds the unit tests against copies of the library with the return
+taken out of one refusal at a time
+(`tests/test_oca_c_validator_skipped_refusals.py`): the two signature
+verifications, the two key authorizations and the five checks of the device's
+signature posture. With its return gone a refusing check reports success, and
+the context word that vouches for the check must still not hold
+`OCA_SECURE_TRUE`. The library works those words out from each check's result
+with the helpers in `lib/oca_verdict.h`.
+
+The same test takes out the return where the manifest stage stops at a failed
+signature check, and where `oca_validate()` stops at a manifest stage that
+refused. It also takes out the return where the manifest stage stops at an
+encrypted payload on a part without secure boot. The payload stage applies
+that rule again for itself, so the decryption callback is still not called.
+Neither stage may then pass the manifest:
+`oca_check_authentication_complete()` ends the manifest stage and opens the
+payload stage, and requires every one of those words. Its own two refusals,
+and the commit's two, are taken out one at a time as well.
+
+So are the refusals of the manifest stage's other checks, one at a time: both
+tests of the body's length, the format version, the manifest length, the
+trailer, the manifest hash, the group codes, the payload's algorithms, the
+three identities, the three lifecycle levels, the three version ranges, ROOT
+key revocation and both anti-rollback checks. The stage records each result
+before it tests it, and works its own result and the `manifest_verified` word
+out from that record, so the stage must still refuse and the word must not
+hold `OCA_SECURE_TRUE`. One more case also takes out the whole-bundle
+validation's stop at a manifest stage that refused: the verdict must still not
+be `OCA_SECURE_TRUE`, because it requires that word.
+
+So are six refusals of the payload stage: its encryption rule, its check for a
+complete authentication, the payload hash, the hash chain, an entry hash, and
+the stage's own test of those checks. The stage must still refuse, and the
+`payload_verified` word it writes must not hold `OCA_SECURE_TRUE`: the stage
+works both out from a record of each result. One more case takes the stage's
+"no payload declared" branch for a manifest that declares one.
+
+Five more are the refusals that stand before the decryption of an encrypted
+payload: the encryption rule, the complete authentication, the hash of the
+ciphertext, the input key and the key derivation. With one return gone the
+decryption callback must still not be called, because the stage tests its
+record again just before it calls it.
+
+A check the library decides for itself decides on a branch, and a fault at
+that branch gives a result that says the check passed. The test therefore also
+takes one such branch at a time, whatever its values are: an algorithm class
+taken as not disabled, a cohort demand taken as met, a class taken as left to
+verify, a group taken as disabled, and a digest taken as matching. The posture
+word must still not hold `OCA_SECURE_TRUE`, the payload stage must still
+refuse, and the decryption callback must still not be called. The posture
+check and the digest comparison each work their decision out a second time,
+from the values themselves and with no branch, and record that as well.
+
+The payload stage takes its result from its record twice: it refuses on a
+branch, and then works the result out with no branch. Two cases take out one
+of the two along with a refusal's return, and the stage must still refuse on
+what remains.
+
+`OCA_OK` and `OCA_HW_OK` are bit patterns, so that a result a fault has
+zeroed is a refusal. The same test gives each a second value in a copy of the
+library and requires every unit test to pass, so code that assumes either
+value fails there.
+
+For each of these the test also builds a library without the protection and
+requires the unit test to fail, so a unit test that stopped exercising a
+refusal is caught. The test edits the source, so it models a branch that is
+skipped and says nothing about what a compiler makes of the code.
 
 #### Settings
 
@@ -542,7 +616,20 @@ the Python side and silently leave the C validator behind.
      possible to reject. If the new check applies only under secure
      boot, take an `oca_validation_context_t *` and open with
      `oca_secure_boot_confirm()` rather than deriving the answer
-     yourself: see `lib/secure_boot.h`.
+     yourself: see `lib/secure_boot.h`. If the check records a context
+     word that vouches for it, three things follow. Work that word out
+     from the check's result with the helpers in `lib/oca_verdict.h`,
+     never by storing `OCA_SECURE_TRUE`. Require the word in
+     `oca_authentication_missing()` (`lib/secure_boot.c`), so that no
+     stage passes without it. Add each of the check's refusals to
+     `REFUSALS` in `tests/test_oca_c_validator_skipped_refusals.py`.
+     Where the check decides its result on a branch of its own, and
+     not from a callback's result, work that decision out a second
+     time from its values with no branch, OR it into the same word,
+     and add the branch to `DECISIONS` there.
+     A payload check takes the stage's record, and ORs its result into
+     the record's refusals before the result is tested: see
+     `payload_record_t` in `lib/payload.c`.
    - Not validator-relevant: add the symbol to `NOT_REQUIRED_PREFIXES`
      in `sync_layout.py` with a one-line "why this is OK" comment.
 4. `make -C validators/oca check` and `pytest -m "not aws"` both

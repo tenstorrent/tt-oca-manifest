@@ -2,18 +2,23 @@
 // SPDX-FileCopyrightText: 2026 Tenstorrent USA, Inc.
 /**
  * @file
- * @brief The secure-boot determination: deciding it, recording it, confirming it.
+ * @brief The secure-boot determination: deciding it, recording it, confirming
+ *        it, and requiring the authentication it calls for.
  *
  * One precedence, in one place, reached three ways. oca_secure_boot_active()
  * asks it without side effects, oca_determine_secure_boot() asks it once and
  * writes the answer into a validation context, and oca_secure_boot_confirm()
  * asks it again to check the recorded answer still holds.
+ *
+ * oca_check_authentication_complete() closes the sequence: while secure boot
+ * is in force it requires every word that vouches for the manifest.
  */
 
 #include "secure_boot.h"
 
 #include "oca_layout.h"
 #include "oca_variant.h"
+#include "oca_verdict.h"
 
 /**
  * @brief Walk the secure-boot precedence, reporting which input decided.
@@ -339,7 +344,123 @@ oca_result_t oca_secure_boot_confirm_classes(const uint8_t *body,
     }
     return OCA_OK;
 }
+
+uint32_t oca_authentication_missing(const oca_validation_context_t *ctx)
+{
+    if (ctx == 0) {
+        return 0xFFFFFFFFu;
+    }
+    /* Read through a volatile pointer, so each call reads the context again.
+     * A caller that asks twice gets two separate answers: the compiler cannot
+     * work the answer out once and use it for both. */
+    const volatile oca_validation_context_t *record = ctx;
+    uint32_t missing = record->secure_boot_authenticated ^ OCA_SECURE_TRUE;
+    missing |= record->secure_boot_posture_met ^ OCA_SECURE_TRUE;
+    /* The mask is zero only for an exact OCA_SECURE_FALSE, so a corrupted
+     * enforcement word still requires the class's key word. */
+    missing |= oca_ones_unless_false(record->secure_boot_enforce_classic)
+               & (record->secure_boot_key_authorized_classic ^ OCA_SECURE_TRUE);
+    missing |= oca_ones_unless_false(record->secure_boot_enforce_pqc)
+               & (record->secure_boot_key_authorized_pqc ^ OCA_SECURE_TRUE);
+    return missing;
+}
+
+/**
+ * @brief The words a context lacks, when secure boot requires them.
+ *
+ * Each call reads the words from the context, and reads @p required to learn
+ * whether secure boot requires them. oca_check_authentication_complete()
+ * calls it twice and refuses on either answer.
+ *
+ * @param[in] ctx       The context a validation filled in.
+ * @param[in] required  The confirm's answer on whether secure boot is in
+ *                      force, read again here.
+ * @return Zero when no required word is missing, or when @p required holds
+ *         an exact OCA_SECURE_FALSE. Not zero otherwise.
+ */
+static uint32_t missing_when_required(
+    const oca_validation_context_t *ctx,
+    const volatile oca_secure_bool_t *required)
+{
+    return oca_authentication_missing(ctx) & oca_ones_unless_false(*required);
+}
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
+
+oca_result_t oca_check_authentication_complete(
+    const uint8_t *body,
+    const oca_callbacks_t *cb,
+    const oca_validation_context_t *ctx)
+{
+#if OCA_CFG_SECURE_BOOT_DISABLED
+    return oca_secure_boot_not_built(body, cb, ctx);
+#else
+    oca_secure_bool_t engaged;
+    oca_result_t confirmed = oca_secure_boot_confirm(body, cb, ctx, &engaged);
+    if (confirmed != OCA_OK) {
+        return confirmed;
+    }
+
+    /* A second copy of the confirm's answer, which each reading below reads
+     * again. It is volatile so that the compiler cannot learn its value from
+     * the branch that follows and return OCA_OK early from that branch. */
+    volatile oca_secure_bool_t required = engaged;
+
+    /* A manifest need not name a class when secure boot is not in force. The
+     * class record is therefore confirmed unless the answer is an exact
+     * OCA_SECURE_FALSE. */
+    if (engaged != OCA_SECURE_FALSE) {
+        oca_result_t classes = oca_secure_boot_confirm_classes(body, ctx);
+        if (classes != OCA_OK) {
+            return classes;
+        }
+    }
+
+    /* What is missing is worked out twice, each time from its own reading of
+     * the context, and each answer has its own refusal. The second reading is
+     * made after the first refusal, so the compiler cannot merge the two
+     * refusals into one branch. An instruction lost from one reading, or one
+     * refusal that a fault skips, still leaves the other. Zero means that no
+     * word is missing, or that `required` holds an exact OCA_SECURE_FALSE.
+     *
+     * Reaching the last line does not mean the check passed either. The
+     * result is worked out from both answers, read again, and is OCA_OK only
+     * when both are zero. The answers are volatile: otherwise the compiler
+     * would know they are zero on that path and return the constant. */
+    volatile uint32_t first = missing_when_required(ctx, &required);
+    if (first != 0u) {
+        return OCA_FAIL_AUTHENTICATION_INCOMPLETE;
+    }
+    volatile uint32_t second = missing_when_required(ctx, &required);
+    if (second != 0u) {
+        return OCA_FAIL_AUTHENTICATION_INCOMPLETE;
+    }
+    return oca_refusal_unless_zero(first | second,
+                                   OCA_FAIL_AUTHENTICATION_INCOMPLETE);
+#endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
+}
+
+oca_secure_bool_t oca_validation_verdict(const oca_validation_context_t *ctx)
+{
+    if (ctx == 0) {
+        return OCA_SECURE_FALSE;
+    }
+    /* Read through a volatile pointer, so the words are read from the context
+     * here and not taken from an earlier reading. */
+    const volatile oca_validation_context_t *record = ctx;
+    uint32_t missing = record->secure_boot_determined ^ OCA_SECURE_TRUE;
+    missing |= record->manifest_verified ^ OCA_SECURE_TRUE;
+    missing |= record->payload_verified ^ OCA_SECURE_TRUE;
+#if OCA_CFG_SECURE_BOOT_DISABLED
+    /* This build authenticates nothing, so secure boot must not be in force. */
+    missing |= record->secure_boot_enabled ^ OCA_SECURE_FALSE;
+#else
+    /* The mask is zero only for an exact OCA_SECURE_FALSE, so a corrupted
+     * determination still requires the authentication words. */
+    missing |= oca_ones_unless_false(record->secure_boot_enabled)
+               & oca_authentication_missing(ctx);
+#endif
+    return oca_vouching_from_results(missing);
+}
 
 #if OCA_CFG_SECURE_BOOT_DISABLED
 oca_result_t oca_secure_boot_not_built(const uint8_t *body,

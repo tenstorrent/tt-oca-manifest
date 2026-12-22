@@ -194,6 +194,38 @@ uint32_t oca_skip_evidence_mismatch(oca_secure_bool_t declared,
                                     oca_secure_bool_t confirmed,
                                     uint8_t device_code,
                                     uint8_t group_code);
+
+/**
+ * @brief The words a context lacks, of those that vouch for a manifest.
+ *
+ * Four words vouch for a manifest under secure boot. The signature check
+ * writes `secure_boot_authenticated`, the posture check writes
+ * `secure_boot_posture_met`, and key authorization writes one word for each
+ * class the manifest declares. The key of a skipped signature is still
+ * authorized, so its word is required too. A class needs no key word only
+ * when its enforcement word holds an exact OCA_SECURE_FALSE. Any other value
+ * of the enforcement word requires the key word.
+ *
+ * Worked out without a branch and returned as a word, so no one comparison
+ * decides whether a manifest counts as authenticated. Each call reads the
+ * context again.
+ *
+ * It takes the enforcement words as it finds them. A caller that refuses on
+ * the answer first confirms those words with
+ * oca_secure_boot_confirm_classes(), then calls this twice and refuses on
+ * either answer. oca_check_authentication_complete() and
+ * oca_commit_security_state() do so.
+ *
+ * oca_validation_verdict() calls it once and confirms nothing. It reports
+ * what the stages recorded, and it also requires the payload stage's word.
+ * That stage runs oca_check_authentication_complete(), and its word is worked
+ * out from that check's result among others.
+ *
+ * @param[in] ctx  The context a validation filled in.
+ * @return Zero when every required word holds OCA_SECURE_TRUE. Not zero
+ *         otherwise, and for a NULL @p ctx.
+ */
+uint32_t oca_authentication_missing(const oca_validation_context_t *ctx);
 #endif /* !OCA_CFG_SECURE_BOOT_DISABLED */
 
 #if OCA_CFG_SECURE_BOOT_DISABLED

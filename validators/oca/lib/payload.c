@@ -21,6 +21,10 @@
  *       payload hashes
  *     - final confirmation of the payload_hash_chain integrity once
  *       all images have been hashed and verified
+ *
+ * The stage does not pass by reaching its last line. It records each result
+ * it tests, and works its own result and the context's `payload_verified`
+ * word out from that record: see payload_record_t.
  */
 
 #include "oca_validator.h"
@@ -29,20 +33,44 @@
 #include "oca_compare.h"
 #include "oca_layout.h"
 #include "oca_variant.h"
+#include "oca_verdict.h"
 #include "parser.h"
 #include "secure_boot.h"
 
 /**
+ * @brief What the payload stage records as it runs.
+ *
+ * The stage works its result, and the word it writes in the context, out
+ * from this record at its end. Neither comes from reaching the last line.
+ *
+ * Both members are volatile. On the path where every test passed, the
+ * compiler knows each tested result is OCA_OK, and would otherwise use that
+ * in place of what the checks stored here.
+ */
+typedef struct payload_record {
+    /** Every result the stage tested, OR-ed in before its test. OCA_OK is
+     *  zero, so this is zero only while each of them was OCA_OK. */
+    oca_record_t refusals;
+    /** Zero until the stage settles it. OCA_VERDICT_NOT_DUE once the stage
+     *  finds that no payload is declared. After the last payload check has
+     *  run, OCA_VERDICT_VERIFIED when `refusals` was zero at that point. */
+    volatile uint32_t verdict;
+} payload_record_t;
+
+/**
  * @brief Record where the validated plaintext is, if the caller asked.
  *
- * Called from exactly one place on each payload path: immediately after the last
- * plaintext check returned OCA_OK. Keeping it to that position is what makes the
- * report's guarantee hold — a caller is never handed a location the library had
- * not finished checking.
+ * Each payload path calls it once, immediately after its last plaintext check
+ * returned OCA_OK, to note the location for the stage. The stage calls it
+ * once more, to hand that location to the caller, and only when the result it
+ * returns is OCA_OK. A caller is therefore never handed a location the
+ * library had not finished checking. For a manifest that declares no payload
+ * the stage hands over an empty region: NULL and zero.
  *
  * @param[out] out  Destination, or NULL when the caller declined the report.
  *                  NULL is a supported configuration and changes no verdict.
- * @param[in]  pt   First byte of the validated plaintext payload region.
+ * @param[in]  pt   First byte of the validated plaintext payload region, or
+ *                  NULL when the manifest declares no payload.
  * @param[in]  len  Bytes readable at @p pt.
  */
 static void report_plaintext(oca_payload_plaintext_t *out,
@@ -207,16 +235,35 @@ static oca_result_t validate_toc_structure(
  *                         comparison serves the manifest, payload, chain, and
  *                         per-entry checks while each still reports its own
  *                         failure.
+ * @param[in,out] record   The stage's record. The result is OR-ed into its
+ *                         refusals here, so a mismatch is recorded whatever
+ *                         the caller does with the result. So is the
+ *                         difference a second comparison finds, so the
+ *                         record does not rest on the branch that decides
+ *                         the result.
  * @retval OCA_OK  Digest matches.
  * @return @p on_mismatch when it does not.
  */
 static oca_result_t compare_digest(const uint8_t *field, const uint8_t *digest,
-                                   size_t digest_size, oca_result_t on_mismatch)
+                                   size_t digest_size, oca_result_t on_mismatch,
+                                   payload_record_t *record)
 {
-    if (digest_size == 0u || digest_size > OCA_HASH_MAX_DIGEST_SIZE) {
-        return on_mismatch;
+    oca_result_t compared = on_mismatch;
+    if (digest_size != 0u && digest_size <= OCA_HASH_MAX_DIGEST_SIZE
+        && oca_ct_diff(field, digest, digest_size) == 0) {
+        compared = OCA_OK;
     }
-    return oca_ct_diff(field, digest, digest_size) != 0 ? on_mismatch : OCA_OK;
+    record->refusals |= oca_refusal_bits(compared);
+
+    /* `compared` is decided on the one branch above. The digests are compared
+     * a second time here, and the record takes that difference as it is, with
+     * no branch. A size that cannot be compared counts as a difference. */
+    uint32_t differs = 1u;
+    if (digest_size != 0u && digest_size <= OCA_HASH_MAX_DIGEST_SIZE) {
+        differs = (uint32_t)oca_ct_diff(field, digest, digest_size);
+    }
+    record->refusals |= differs;
+    return compared;
 }
 
 /**
@@ -233,18 +280,25 @@ static oca_result_t compare_digest(const uint8_t *field, const uint8_t *digest,
  * @param[in] digest       The recomputed digest.
  * @param[in] digest_size  Its length, from oca_hash_digest_size().
  * @param[in] on_mismatch  Result code to return when they differ.
+ * @param[in,out] record   The stage's record. The comparison is recorded in
+ *                         its refusals. Whether the rest of the field is
+ *                         zero is recorded there too, before the result is
+ *                         worked out from it.
  * @retval OCA_OK  The digest matches and the rest of the field is zero.
  * @return @p on_mismatch otherwise.
  */
 static oca_result_t compare_padded_digest(const uint8_t *field, const uint8_t *digest,
-                                          size_t digest_size, oca_result_t on_mismatch)
+                                          size_t digest_size, oca_result_t on_mismatch,
+                                          payload_record_t *record)
 {
-    oca_result_t r = compare_digest(field, digest, digest_size, on_mismatch);
+    oca_result_t r = compare_digest(field, digest, digest_size, on_mismatch, record);
     if (r != OCA_OK) {
         return r;
     }
-    return oca_ct_any_nonzero(field + digest_size, OCA_LEN_HASH_FIELD - digest_size) != 0
-        ? on_mismatch : OCA_OK;
+    const uint32_t nonzero = (uint32_t)oca_ct_any_nonzero(
+        field + digest_size, OCA_LEN_HASH_FIELD - digest_size);
+    record->refusals |= nonzero;
+    return oca_refusal_unless_zero(nonzero, on_mismatch);
 }
 
 /**
@@ -332,6 +386,9 @@ static oca_result_t payload_digest(const oca_callbacks_t *cb,
  *                         that check fails closed instead of calling through
  *                         NULL — on a part with code mapped at address zero, a
  *                         jump into it.
+ * @param[in,out] record   The stage's record. Each digest comparison is
+ *                         recorded in it. This is the last payload check, so
+ *                         it settles the record's verdict before it returns.
  * @retval OCA_OK                          Chain and every entry hash match.
  * @retval OCA_FAIL_PAYLOAD_HASH_CHAIN     Chain mismatch.
  * @retval OCA_FAIL_PAYLOAD_ENTRY_HASH     The chain matches, but an entry's
@@ -346,7 +403,7 @@ static oca_result_t payload_digest(const oca_callbacks_t *cb,
  */
 static oca_result_t check_payload_hash_chain_and_entries(
     const uint8_t *pt, uint64_t image_count, size_t toc_bytes,
-    const uint8_t *body, const oca_callbacks_t *cb)
+    const uint8_t *body, const oca_callbacks_t *cb, payload_record_t *record)
 {
     if (cb == 0 || cb->hash == 0) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
@@ -378,7 +435,7 @@ static oca_result_t check_payload_hash_chain_and_entries(
         if (entry_verdict == OCA_OK) {
             entry_verdict = compare_digest(entry + OCA_TOC_ENTRY_OFF_HASH,
                                            img_hash, size,
-                                           OCA_FAIL_PAYLOAD_ENTRY_HASH);
+                                           OCA_FAIL_PAYLOAD_ENTRY_HASH, record);
         }
         uint8_t buf[2 * OCA_HASH_MAX_DIGEST_SIZE];
         for (size_t k = 0u; k < size; ++k) {
@@ -391,7 +448,13 @@ static oca_result_t check_payload_hash_chain_and_entries(
     }
 
     oca_result_t r = compare_padded_digest(body + OCA_OFF_PAYLOAD_HASH_CHAIN, chain, size,
-                                           OCA_FAIL_PAYLOAD_HASH_CHAIN);
+                                           OCA_FAIL_PAYLOAD_HASH_CHAIN, record);
+
+    /* The last payload check has run. The verdict is settled here, from every
+     * result recorded up to now, and nowhere else. A stage that never reaches
+     * this line leaves the verdict at zero, which is neither verdict
+     * pattern. */
+    record->verdict = oca_verdict_from_record(record->refusals);
     return r != OCA_OK ? r : entry_verdict;
 }
 
@@ -415,6 +478,8 @@ static oca_result_t check_payload_hash_chain_and_entries(
  *                        unread for cleartext.
  * @param[in] body        Manifest body holding the expected digests.
  * @param[in] cb          Callback table; cb->hash is required.
+ * @param[in,out] record  The stage's record, which the checks composed here
+ *                        write.
  * @retval OCA_OK                Every plaintext check passed.
  * @retval OCA_FAIL_PAYLOAD_TOC  @p cipher_len does not exceed the TOC's
  *                               payload_length by 1..@p block_size.
@@ -424,11 +489,12 @@ static oca_result_t check_payload_hash_chain_and_entries(
  */
 static oca_result_t check_plaintext_payload(
     const uint8_t *pt, size_t pt_len, uint64_t cipher_len, size_t block_size,
-    const uint8_t *body, const oca_callbacks_t *cb)
+    const uint8_t *body, const oca_callbacks_t *cb, payload_record_t *record)
 {
     uint64_t image_count = 0u;
     size_t toc_bytes = 0u;
     oca_result_t r = validate_toc_structure(pt, pt_len, &image_count, &toc_bytes);
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
@@ -442,7 +508,7 @@ static oca_result_t check_plaintext_payload(
         }
     }
     return check_payload_hash_chain_and_entries(pt, image_count, toc_bytes,
-                                                body, cb);
+                                                body, cb, record);
 }
 
 /**
@@ -460,8 +526,10 @@ static oca_result_t check_plaintext_payload(
  *                         as at the public entry point, so a path that skipped
  *                         that check fails closed instead of calling through
  *                         NULL.
- * @param[out] out_plaintext  Receives the plaintext location and length, only
- *                            when every plaintext check passed. NULL declines.
+ * @param[out] found       Receives the plaintext location and length, only
+ *                         when every plaintext check passed.
+ * @param[in,out] record   The stage's record, which the checks composed here
+ *                         write.
  * @retval OCA_OK                          Payload validated.
  * @retval OCA_FAIL_PAYLOAD_TOC            payload_hashed_length is zero,
  *                                         exceeds the payload, or does not
@@ -475,7 +543,8 @@ static oca_result_t check_plaintext_payload(
  */
 static oca_result_t check_cleartext_payload(const uint8_t *payload, size_t payload_len,
                                             const uint8_t *body, const oca_callbacks_t *cb,
-                                            oca_payload_plaintext_t *out_plaintext)
+                                            oca_payload_plaintext_t *found,
+                                            payload_record_t *record)
 {
     if (cb == 0 || cb->hash == 0) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
@@ -501,7 +570,7 @@ static oca_result_t check_cleartext_payload(const uint8_t *payload, size_t paylo
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
     r = compare_padded_digest(body + OCA_OFF_PAYLOAD_HASH, digest, size,
-                              OCA_FAIL_PAYLOAD_HASH);
+                              OCA_FAIL_PAYLOAD_HASH, record);
     if (r != OCA_OK) {
         return r;
     }
@@ -512,6 +581,7 @@ static oca_result_t check_cleartext_payload(const uint8_t *payload, size_t paylo
     uint64_t image_count = 0u;
     size_t toc_bytes = 0u;
     r = read_toc_span(payload, payload_len, &image_count, &toc_bytes);
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
@@ -524,9 +594,10 @@ static oca_result_t check_cleartext_payload(const uint8_t *payload, size_t paylo
         return OCA_FAIL_PAYLOAD_TOC;
     }
 
-    oca_result_t final = check_plaintext_payload(payload, payload_len, 0u, 0u, body, cb);
+    oca_result_t final = check_plaintext_payload(payload, payload_len, 0u, 0u, body, cb,
+                                                 record);
     if (final == OCA_OK) {
-        report_plaintext(out_plaintext, payload, payload_len);
+        report_plaintext(found, payload, payload_len);
     }
     return final;
 }
@@ -597,6 +668,9 @@ static oca_result_t input_key_status(const uint8_t *body,
  * full ciphertext length here, unlike the cleartext path where it covers only
  * the TOC region.
  *
+ * That order does not rest on the one branch of the hash's refusal. The
+ * stage's record is tested again immediately before the callback is called.
+ *
  * The recovered plaintext then runs the same checks a cleartext payload does.
  *
  * @param[in] ciphertext  Stored ciphertext region.
@@ -606,12 +680,18 @@ static oca_result_t input_key_status(const uint8_t *body,
  *                        both checked here, so a path that skipped the public
  *                        entry point's check fails closed instead of calling
  *                        through NULL.
- * @param[out] out_plaintext  Receives the RECOVERED plaintext location and
- *                            length — the address the callback chose, which is
- *                            not recomputable afterwards, so this is the only
- *                            place it can be captured. Written only when every
- *                            plaintext check passed. NULL declines.
+ * @param[out] found       Receives the RECOVERED plaintext location and
+ *                         length — the address the callback chose, which is
+ *                         not recomputable afterwards, so this is the only
+ *                         place it can be captured. Written only when every
+ *                         plaintext check passed.
+ * @param[in,out] record   The stage's record, which the checks composed here
+ *                         write. It must hold no refusal when the callback
+ *                         is about to be called.
  * @retval OCA_OK                          Payload decrypted and validated.
+ * @retval OCA_FAIL_PAYLOAD_NOT_VERIFIED   @p record holds a refusal where the
+ *                                         decryption callback is about to be
+ *                                         called. Nothing is decrypted.
  * @retval OCA_FAIL_TRUNCATED              Declared ciphertext exceeds @p available.
  * @retval OCA_FAIL_PAYLOAD_TOC            payload_hashed_length is unusable.
  * @retval OCA_FAIL_PAYLOAD_HASH           Ciphertext hash mismatch, detected
@@ -628,7 +708,8 @@ static oca_result_t input_key_status(const uint8_t *body,
  */
 static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t available,
                                             const uint8_t *body, const oca_callbacks_t *cb,
-                                            oca_payload_plaintext_t *out_plaintext)
+                                            oca_payload_plaintext_t *found,
+                                            payload_record_t *record)
 {
     if (cb == 0 || cb->hash == 0) {
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
@@ -667,7 +748,7 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
         return OCA_FAIL_CALLBACK_UNAVAILABLE;
     }
     r = compare_padded_digest(body + OCA_OFF_PAYLOAD_HASH, digest, size,
-                              OCA_FAIL_PAYLOAD_HASH);
+                              OCA_FAIL_PAYLOAD_HASH, record);
     if (r != OCA_OK) {
         return r;
     }
@@ -684,11 +765,13 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     oca_key_source_t key_source = 0u;
     uint16_t secret_select = 0u;
     r = input_key_status(body, &key_source, &secret_select);
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
     const oca_kdf_t kdf = oca_le_u16(body + OCA_OFF_ENCRYPTION_KDF);
     r = oca_kdf_status(kdf);
+    record->refusals |= oca_refusal_bits(r);
     if (r != OCA_OK) {
         return r;
     }
@@ -716,7 +799,16 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
     in.kdf            = kdf;
     in.key_source     = key_source;
     in.secret_select  = secret_select;
+    /* The record holds the results of the encryption rule, the check for a
+     * complete authentication, the payload's algorithms and the hash of the
+     * ciphertext. Each of those checks returns when it refuses, and each
+     * return is one branch. The record is tested again here, so the callback
+     * is not called when one of those returns is skipped. */
+    if (record->refusals != 0u) {
+        return OCA_FAIL_PAYLOAD_NOT_VERIFIED;
+    }
     r = cb->decrypt_payload(&in, &plaintext, &plaintext_len);
+    record->refusals |= oca_refusal_bits(r);
     /* Codes that name a specific cause pass through by name; everything else
      * collapses to OCA_FAIL_DECRYPT. Anything a caller must be able to tell
      * apart therefore has to be listed here — a code added to the enum but not
@@ -734,9 +826,9 @@ static oca_result_t check_encrypted_payload(const uint8_t *ciphertext, size_t av
      * check over it passed. The plaintext address is the callback's choice and is
      * not re-computable afterwards, so this is the one place it can be captured. */
     r = check_plaintext_payload(plaintext, plaintext_len, cipher_len,
-                                cipher->block_size, body, cb);
+                                cipher->block_size, body, cb, record);
     if (r == OCA_OK) {
-        report_plaintext(out_plaintext, plaintext, plaintext_len);
+        report_plaintext(found, plaintext, plaintext_len);
     }
     return r;
 }
@@ -824,40 +916,69 @@ oca_result_t oca_check_payload_algorithms(const uint8_t *body)
     return check_payload_algorithms(body, encrypted);
 }
 
-oca_result_t oca_check_payload_at(const uint8_t *body,
-                                  const uint8_t *payload, size_t payload_len,
-                                  const oca_callbacks_t *cb,
-                                  const oca_validation_context_t *ctx,
-                                  oca_payload_plaintext_t *out_plaintext)
+/**
+ * @brief Whether the manifest declares a payload, from its own reading of the
+ *        manifest.
+ *
+ * A manifest declares no payload when its payload is not encrypted and
+ * payload_length is zero, as read_payload_shape() has it. This reads the same
+ * fields again, through a volatile pointer, so its answer is not the one the
+ * stage branched on. The answer is worked out without a branch.
+ *
+ * @param[in] body  Manifest body.
+ * @return OCA_SECURE_TRUE when the manifest declares a payload, and
+ *         OCA_SECURE_FALSE when it declares none.
+ */
+static oca_secure_bool_t payload_declared(const uint8_t *body)
 {
-    if (body == 0) {
-        return OCA_FAIL_INVALID_ARG;
+    const volatile uint8_t *fields = body;
+    uint32_t control = fields[OCA_OFF_PAYLOAD_ENCRYPTION_CONTROL];
+    control |= (uint32_t)fields[OCA_OFF_PAYLOAD_ENCRYPTION_CONTROL + 1u] << 8;
+    uint32_t declared = control & OCA_ENCRYPTION_ENCRYPTED_PAYLOAD_BIT;
+    for (size_t i = 0u; i < sizeof(uint64_t); ++i) {
+        declared |= fields[OCA_OFF_PAYLOAD_LENGTH + i];
     }
-    oca_result_t status;
-    const oca_variant_t *v = oca_variant_for_body(body, &status);
-    if (v == 0) {
-        return status;
-    }
+    return oca_true_if_ones(oca_mask_if_nonzero(declared));
+}
 
-    bool encrypted;
-    uint64_t declared_span;
-    read_payload_shape(body, &encrypted, &declared_span);
-
-    /* A cleartext manifest that declares no payload has nothing to check. */
-    if (!encrypted && declared_span == 0u) {
-        return OCA_OK;
-    }
-
-    /* Second check for secure boot must completed for payload encryption to be valid
-     * enforcement point, deliberately redundant with the one composed
-     * into oca_validate_manifest(). A consumer may call this function having
-     * composed no manifest checks at all, so a gate that exists only in the
-     * composed order would be one the integrator can skip by accident. */
-    status = oca_check_payload_encryption_policy(body, cb, ctx);
-    if (status != OCA_OK) {
-        return status;
-    }
-    status = check_payload_algorithms(body, encrypted);
+/**
+ * @brief Check the payload a manifest declares.
+ *
+ * The part of the payload stage that runs only when there is a payload:
+ * its algorithms, the caller's arguments, then the cleartext or the encrypted
+ * path.
+ *
+ * @param[in] body           Manifest body.
+ * @param[in] payload        The staged payload bytes.
+ * @param[in] payload_len    Length of @p payload.
+ * @param[in] encrypted      Whether the payload is encrypted.
+ * @param[in] declared_span  The stored span the manifest declares.
+ * @param[in] cb             Callback table; cb->hash always, and
+ *                           cb->decrypt_payload for an encrypted payload.
+ * @param[out] found         Receives the plaintext location and length, only
+ *                           when every payload check passed.
+ * @param[in,out] record     The stage's record, which the checks composed here
+ *                           write.
+ * @retval OCA_OK                          Every payload check passed.
+ * @retval OCA_FAIL_INVALID_ARG            @p payload was NULL.
+ * @retval OCA_FAIL_CALLBACK_UNAVAILABLE   cb->hash is unavailable.
+ * @retval OCA_FAIL_TRUNCATED              @p payload_len is short of
+ *                                         @p declared_span.
+ * @retval OCA_FAIL_ENCRYPTION_REQUIRES_SECURE_BOOT
+ *                                         The payload is encrypted, in a build
+ *                                         that declares `[secure_boot]
+ *                                         disabled` and compiles out
+ *                                         decryption.
+ * @return Otherwise the result of the algorithm check, or of the cleartext or
+ *         encrypted path.
+ */
+static oca_result_t check_declared_payload(
+    const uint8_t *body, const uint8_t *payload, size_t payload_len,
+    bool encrypted, uint64_t declared_span, const oca_callbacks_t *cb,
+    oca_payload_plaintext_t *found, payload_record_t *record)
+{
+    oca_result_t status = check_payload_algorithms(body, encrypted);
+    record->refusals |= oca_refusal_bits(status);
     if (status != OCA_OK) {
         return status;
     }
@@ -876,18 +997,125 @@ oca_result_t oca_check_payload_at(const uint8_t *body,
 #if OCA_CFG_SECURE_BOOT_DISABLED
         return OCA_FAIL_ENCRYPTION_REQUIRES_SECURE_BOOT;
 #else
-        return check_encrypted_payload(payload, payload_len, body, cb, out_plaintext);
+        return check_encrypted_payload(payload, payload_len, body, cb, found, record);
 #endif
     }
-    return check_cleartext_payload(payload, (size_t)declared_span, body, cb,
-                                   out_plaintext);
+    return check_cleartext_payload(payload, (size_t)declared_span, body, cb, found,
+                                   record);
+}
+
+oca_result_t oca_check_payload_at(const uint8_t *body,
+                                  const uint8_t *payload, size_t payload_len,
+                                  const oca_callbacks_t *cb,
+                                  oca_validation_context_t *ctx,
+                                  oca_payload_plaintext_t *out_plaintext)
+{
+    /* Cleared before the argument guard, so every exit but the last line
+     * leaves the word clear. A word carried in from an earlier run is never
+     * this run's. */
+    if (ctx != 0) {
+        ctx->payload_verified = OCA_SECURE_FALSE;
+    }
+    if (body == 0) {
+        return OCA_FAIL_INVALID_ARG;
+    }
+    oca_result_t status;
+    const oca_variant_t *v = oca_variant_for_body(body, &status);
+    if (v == 0) {
+        return status;
+    }
+
+    bool encrypted;
+    uint64_t declared_span;
+    read_payload_shape(body, &encrypted, &declared_span);
+
+    /* Each result tested below is OR-ed into the record before its test. A
+     * refusal whose return is skipped still leaves its result there. */
+    payload_record_t record;
+    record.refusals = 0u;
+    record.verdict  = 0u;
+    oca_payload_plaintext_t found = { 0, 0u };
+
+    /* Both checks below are deliberately redundant with the ones composed
+     * into oca_validate_manifest(). A consumer may call this function having
+     * composed no manifest checks at all, or having carried on past the
+     * manifest stage's refusal. A rule checked only in the manifest stage
+     * would not stop that consumer here.
+     *
+     * The encryption rule comes first, and applies to an encrypted payload
+     * only. An encrypted payload whose context records no authentication is
+     * therefore refused with that rule's own code. */
+    status = oca_check_payload_encryption_policy(body, cb, ctx);
+    record.refusals |= oca_refusal_bits(status);
+    if (status != OCA_OK) {
+        return status;
+    }
+
+    /* Under secure boot this stage acts only on a manifest whose
+     * authentication is complete, whatever its payload. The check runs before
+     * the first payload byte is read, and before a manifest with no payload
+     * is passed. */
+    status = oca_check_authentication_complete(body, cb, ctx);
+    record.refusals |= oca_refusal_bits(status);
+    if (status != OCA_OK) {
+        return status;
+    }
+
+    if (!encrypted && declared_span == 0u) {
+        /* A cleartext manifest that declares no payload has nothing to
+         * check. */
+        record.verdict = OCA_VERDICT_NOT_DUE;
+    } else {
+        status = check_declared_payload(body, payload, payload_len, encrypted,
+                                        declared_span, cb, &found, &record);
+        record.refusals |= oca_refusal_bits(status);
+        if (status != OCA_OK) {
+            return status;
+        }
+    }
+
+    /* Reaching this line does not mean the payload passed. Each refusal
+     * above is one branch, and so is the choice between checking a payload
+     * and finding none declared.
+     *
+     * Whether a payload is due is read from the manifest again here. The
+     * record's verdict must be the one that answer calls for: "verified" for
+     * a declared payload, which only the last payload check writes, and "not
+     * due" for none. The record must also hold no refusal. `mismatch` is zero
+     * only when both hold.
+     *
+     * The word in the context and the result are each worked out from
+     * `mismatch`, read again for each. A record is volatile, so the compiler
+     * cannot return the constant it knows on the path where every test
+     * passed. The result is refused on a branch first, and then worked out:
+     * oca_result_from_record() says why it takes both. */
+    const oca_secure_bool_t due = payload_declared(body);
+    oca_record_t mismatch =
+        (record.verdict ^ oca_verdict_expected(due)) | record.refusals;
+    if (ctx != 0) {
+        ctx->payload_verified = oca_vouching_from_results(mismatch);
+    }
+    const oca_result_t result =
+        oca_result_from_record(&mismatch, OCA_FAIL_PAYLOAD_NOT_VERIFIED);
+    if (result == OCA_OK) {
+        /* `found` is still empty for a manifest that declares no payload. The
+         * caller is handed that as well, so a location an earlier validation
+         * left in its struct does not outlive this one. */
+        report_plaintext(out_plaintext, found.bytes, found.len);
+    }
+    return result;
 }
 
 oca_result_t oca_check_payload(const uint8_t *body, size_t body_length,
                                const oca_callbacks_t *cb,
-                               const oca_validation_context_t *ctx,
+                               oca_validation_context_t *ctx,
                                oca_payload_plaintext_t *out_plaintext)
 {
+    /* Cleared here as well as in oca_check_payload_at(), because this
+     * function can refuse before it gets there. */
+    if (ctx != 0) {
+        ctx->payload_verified = OCA_SECURE_FALSE;
+    }
     if (body == 0) {
         return OCA_FAIL_INVALID_ARG;
     }
