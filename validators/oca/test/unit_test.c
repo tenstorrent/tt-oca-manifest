@@ -12440,8 +12440,8 @@ TEST(test_an_encrypted_payload_a_check_refuses_is_never_decrypted)
 TEST(test_an_encrypted_payload_without_secure_boot_is_never_decrypted)
 {
     uint8_t buf[OCA_CLASSIC_BODY_SIZE + ENC_CT_LEN];
-    uint8_t ph[32]; memset(ph, 0x5A, 32);
-    uint8_t chain[32]; memset(chain, 0, 32);
+    uint8_t ph[TEST_DIGEST_SIZE]; memset(ph, 0x5A, sizeof ph);
+    uint8_t chain[TEST_DIGEST_SIZE]; memset(chain, 0, sizeof chain);
     build_encrypted_bundle(buf, ph, chain);
     /* The digest stub answers all-zero for the manifest. */
     memset(buf + OCA_CLASSIC_OFF_MANIFEST_HASH, 0, 32);
